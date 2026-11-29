@@ -15,7 +15,7 @@ HMA 3.8.x 只能逐个应用手动勾选模板，配置结构里只有 `scope`�
 | 新装即套用 | 每 N 秒比对 `pm list packages` 与基线，只处理基线之后新装的应用 |
 | 双写配置 | HMA 应用私有配置 + hook 系统配置（`/data/misc/systemkeys/hide_my_applist_*/config.json`）同步写入 |
 | 模板可选 | WebUI 下拉列出 HMA 内全部模板；也可用 `use-template` 整体切换并改写既有条目 |
-| 安全默认 | 默认 `incremental`，系统应用与 15 项保护名单（桌面、SystemUI、设置、KSU、LSPosed、HMA 自身等）永不写入 |
+| 默认覆盖 | 默认 `MODE=full`，所有已装第三方应用套用当前模板；系统应用与 15 项保护名单（桌面、SystemUI、设置、KSU、LSPosed、HMA 自身等）永不写入 |
 | 可调参数 | 轮询间隔 2–120 秒、开关、通知、跳过名单 |
 | 通知设置 | 点「应用后发通知」整行切换，再点「保存设置」。界面从模块读回后才提示「已保存」；只有实际套用新应用才发通知 |
 | root/LSP 识别 | 包名库、APK 的 Xposed 声明与授权权限三层判定，新装即写入当前模板黑名单；`shield scan` 可随时复查 |
@@ -54,7 +54,7 @@ su -c "/data/adb/ksud module install /sdcard/Download/hma_autoapply_1.2.1.zip"
 # 1) 确认模块与守护状态
 su -c "hma-autoapply status"
 
-# 2) 指定模板并立即同步一次（增量）
+# 2) 指定模板并立即同步一次
 su -c 'hma-autoapply set template "yh黑名单"'
 su -c "hma-autoapply once"
 
@@ -69,11 +69,11 @@ su -c "hma-autoapply status --json"
 ```sh
 hma-autoapply status [--json]          # 状态总览 / 单行 JSON
 hma-autoapply start | stop | restart   # 守护进程控制
-hma-autoapply once [--full]            # 立即同步（增量 / 显式全量）
+hma-autoapply once [--full]            # 立即同步（按 MODE，或显式全量）
 hma-autoapply templates [--json]       # 列出 HMA 模板
 hma-autoapply set template "yh黑名单"   # 切换模板并改写全部作用域条目
 hma-autoapply set interval 5           # 轮询间隔（秒）
-hma-autoapply set mode incremental     # incremental / full
+hma-autoapply set mode full            # full（默认，全部已装应用）/ incremental
 hma-autoapply set enable 1             # 自动套用开关
 hma-autoapply set notify 1             # 批量套用后发通知
 hma-autoapply set skip "com.a com.b"   # 跳过名单

@@ -228,3 +228,33 @@ test('批量删除作用域只同步一次 hook 配置', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+test('默认全量套用：配置模板与兜底值都为 full', () => {
+  assert.match(src, /^MODE=full$/m, 'config 默认值应为 full');
+  assert.match(src, /\[ -n "\$MODE" \] \|\| MODE="full"/, '兜底值应为 full');
+});
+
+test('批量写入作用域只同步一次 hook 配置', () => {
+  const dir = mkdtempSync(join(__dirname, '.tmp-'));
+  try {
+    const cfg = join(dir, 'config.json');
+    require('node:fs').writeFileSync(cfg, JSON.stringify({ templates: { '示例': { appList: [] } }, scope: {} }), 'utf8');
+    const list = join(dir, 'add');
+    require('node:fs').writeFileSync(list, ['com.a', 'com.b', 'com.c', ''].join('\n'), 'utf8');
+    const script = [
+      'DATA="$1"', 'CFG="$2"', 'TEMPLATE="示例"',
+      'log() { :; }',
+      'publish_sys() { printf "x\\n" >> "$DATA/publish.log"; }',
+      block('add_entries'),
+      'add_entries "$3"',
+    ].join('\n') + '\n';
+    execFileSync('sh', ['-c', script, 'sh', dir, cfg, list]);
+    const after = JSON.parse(require('node:fs').readFileSync(cfg, 'utf8'));
+    assert.deepEqual(Object.keys(after.scope), ['com.a', 'com.b', 'com.c']);
+    assert.deepEqual(after.scope['com.a'].applyTemplates, ['示例']);
+    assert.equal(require('node:fs').readFileSync(join(dir, 'publish.log'), 'utf8').trim(), 'x');
+    const managed = require('node:fs').readFileSync(join(dir, 'managed.scope.txt'), 'utf8').trim().split('\n');
+    assert.deepEqual(managed, ['com.a', 'com.b', 'com.c']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

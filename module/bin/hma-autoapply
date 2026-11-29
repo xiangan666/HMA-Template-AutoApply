@@ -6,14 +6,15 @@
 # 1.2.0：卸载应用后自动回收模板与作用域条目，并重做 WebUI 操作区。
 # 1.2.1：补齐 status 字段、把回收改为单次 awk，修复 WebUI 保存与清理卡顿。
 # 1.2.2：回收判据改为「不在当前安装列表即清理」，预置但从未安装的条目一并回收。
+# 1.2.3：默认全量套用，第三方应用全部进作用域；作用域写入改为批量一次落盘。
 # 1.1.0：新增 root / LSPosed 应用识别，新装即写入当前模板黑名单。
 # 1.0.1 起的安全策略：
-#   - 默认 MODE=incremental：只处理「基线之后新装」的应用，
-#     装机那一刻已有的应用一律跳过，避免把启动器/系统组件卷进去；
+#   - 默认 MODE=full：所有已装第三方应用套用当前模板，新装应用下一轮补入；
+#     需要只处理新装时改为 MODE=incremental；
 #   - 系统应用（pm list packages -s）自动跳过；
 #   - 内置保护名单：桌面、SystemUI、设置、权限控制器、KSU/Apatch/Magisk、
 #     LSPosed 管理器、HMA 自身，这些包永不写入作用域；
-#   - 需要一次性全量时才执行 `once --full` 或 MODE=full。
+#   - 临时全量可执行 `once --full`。
 # ------------------------------------------------------------
 # 用法：
 #   hma-autoapply status [--json] | start | stop | restart
@@ -25,7 +26,7 @@
 #   hma-autoapply use-template <名> | baseline [reset] | protect [list|add|del]
 #   hma-autoapply log [n] | version
 # ============================================================
-VERSION="1.2.2"
+VERSION="1.2.3"
 # ------------------------------------------------------------
 # root / LSPosed 识别：命中项写入当前模板的 appList（黑名单），
 # 不写入 scope，也不对它们套用模板。
@@ -56,7 +57,7 @@ NOTIFY=0
 SHIELD=1
 SHIELD_DEEP=0
 SHIELD_PRUNE=1
-MODE=incremental
+MODE=full
 SKIP_PKGS=""
 PROTECT_PKGS="$PROTECT_DEFAULT"
 EOC
@@ -69,7 +70,7 @@ EOC
 [ -n "$SHIELD" ] || SHIELD=1
 [ -n "$SHIELD_DEEP" ] || SHIELD_DEEP=0
 [ -n "$SHIELD_PRUNE" ] || SHIELD_PRUNE=1
-[ -n "$MODE" ] || MODE="incremental"
+[ -n "$MODE" ] || MODE="full"
 [ -n "$SKIP_PKGS" ] || SKIP_PKGS=""
 [ -n "$PROTECT_PKGS" ] || PROTECT_PKGS="$PROTECT_DEFAULT"
 
@@ -116,6 +117,35 @@ pkg_scoped() {
     grep -qF "\"$1\":{" "$2" 2>/dev/null
 }
 
+# 批量写入作用域：一次重写配置、一次 publish。
+#   $1 名单文件（每行一个包名，调用方保证这些包尚未在 scope 中）
+add_entries() {
+    ae_file="$1"
+    [ -s "$ae_file" ] || return 1
+    ae_n=$(grep -c . "$ae_file" 2>/dev/null || echo 0)
+    [ "$ae_n" -gt 0 ] || return 1
+    awk -v listf="$ae_file" -v tpl="$TEMPLATE" '
+        BEGIN {
+            while ((getline l < listf) > 0)
+                if (l != "") ins = ins sprintf("\"%s\":{\"applyTemplates\":[\"%s\"],\"useWhitelist\":false,\"aggressiveFilter\":false,\"excludeSystemApps\":true,\"extraAppList\":[]},", l, tpl)
+        }
+        {
+            sub(/"scope":\{/, "\"scope\":{" ins)
+            gsub(/,}/, "}")
+            print
+        }
+    ' "$CFG" > "$DATA/.tmp.json" 2>/dev/null
+    [ -s "$DATA/.tmp.json" ] || { log "write fail: batch $ae_n"; return 1; }
+    cat "$DATA/.tmp.json" > "$CFG"
+    chown u0_a353:u0_a353 "$CFG" 2>/dev/null
+    chmod 600 "$CFG" 2>/dev/null
+    publish_sys
+    cat "$DATA/managed.scope.txt" "$ae_file" 2>/dev/null | grep -v '^$' | sort -u > "$DATA/.ms.tmp" 2>/dev/null
+    mv -f "$DATA/.ms.tmp" "$DATA/managed.scope.txt" 2>/dev/null
+    log "add: $ae_n 个应用 -> $TEMPLATE"
+    return 0
+}
+
 # HMA 给 hook 用的系统配置（目标应用进程实际读取这份）
 hook_cfgs() { ls /data/misc/systemkeys/hide_my_applist_*/config.json 2>/dev/null; }
 
@@ -134,6 +164,19 @@ publish_sys() {
 is_system_pkg() { grep -qx "$1" "$DATA/system.txt" 2>/dev/null; }
 is_protected() { case " $PROTECT_PKGS " in *" $1 "*) return 0 ;; esac; return 1; }
 is_skipped() { case " $SKIP_PKGS " in *" $1 "*) return 0 ;; esac; return 1; }
+
+line_count() {
+    [ -f "$1" ] || { echo 0; return 0; }
+    awk 'END{print NR+0}' "$1" 2>/dev/null
+}
+
+# 从名单中剔除另一个名单的条目：$1 输入 $2 排除名单 $3 输出，回显剔除条数
+filter_out() {
+    [ -s "$2" ] || { cp "$1" "$3" 2>/dev/null; echo 0; return 0; }
+    fo_b=$(line_count "$1")
+    grep -vxF -f "$2" "$1" > "$3" 2>/dev/null || :
+    echo $((fo_b - $(line_count "$3")))
+}
 
 # 本模块写入过的包：模板与作用域各记一份，便于审计和手工回退。
 # 回收判据只看当前安装列表，与是否曾安装无关。
@@ -588,11 +631,11 @@ sync_once() {
     # 卸载检测：已知清单里有、当前已不存在的包，回收其模板与作用域条目
     comm -13 "$DATA/installed.txt" "$DATA/known.txt" > "$DATA/.removed.raw" 2>/dev/null || :
 
+    # 新装集合单独计算：root / LSPosed 识别始终依赖它
+    comm -23 "$DATA/installed.txt" "$DATA/known.txt" > "$DATA/.new.raw" 2>/dev/null
     if [ "$run_mode" = "--full" ] || [ "$MODE" = "full" ]; then
         comm -23 "$DATA/installed.txt" "$DATA/in_scope.txt" > "$DATA/.cand.raw" 2>/dev/null
-        log "sync mode=full"
     else
-        comm -23 "$DATA/installed.txt" "$DATA/known.txt" > "$DATA/.new.raw" 2>/dev/null
         comm -23 "$DATA/.new.raw" "$DATA/in_scope.txt" > "$DATA/.cand.raw" 2>/dev/null
     fi
 
@@ -617,18 +660,35 @@ sync_once() {
         fi
     fi
     cnt=0; skip_sys=0; skip_prot=0; skip_usr=0; skip_shield=0
-    while read -r p; do
-        [ -n "$p" ] || continue
-        if is_protected "$p"; then skip_prot=$((skip_prot + 1)); continue; fi
-        if is_system_pkg "$p"; then skip_sys=$((skip_sys + 1)); continue; fi
-        if is_skipped "$p"; then skip_usr=$((skip_usr + 1)); continue; fi
-        if [ -s "$DATA/.shield.new" ] && grep -qxF "$p" "$DATA/.shield.new"; then
-            skip_shield=$((skip_shield + 1))
-            continue
-        fi
-        printf '%s\n' "$p" >> "$DATA/missing.txt"
-        if add_entry "$p"; then cnt=$((cnt + 1)); fi
-    done < "$DATA/.cand.raw"
+    cp "$DATA/.cand.raw" "$DATA/.apply.list" 2>/dev/null || : > "$DATA/.apply.list"
+
+    : > "$DATA/.protect.list"
+    for flt_p in $PROTECT_PKGS; do printf '%s\n' "$flt_p" >> "$DATA/.protect.list"; done
+    sort -u "$DATA/.protect.list" -o "$DATA/.protect.list" 2>/dev/null
+    cp "$DATA/.apply.list" "$DATA/.apply.step"
+    skip_prot=$(filter_out "$DATA/.apply.step" "$DATA/.protect.list" "$DATA/.apply.list")
+
+    sort -u "$DATA/system.txt" -o "$DATA/.sys.sorted" 2>/dev/null
+    cp "$DATA/.apply.list" "$DATA/.apply.step"
+    skip_sys=$(filter_out "$DATA/.apply.step" "$DATA/.sys.sorted" "$DATA/.apply.list")
+
+    : > "$DATA/.skip.list"
+    for flt_p in $SKIP_PKGS; do printf '%s\n' "$flt_p" >> "$DATA/.skip.list"; done
+    if [ -s "$DATA/.skip.list" ]; then
+        sort -u "$DATA/.skip.list" -o "$DATA/.skip.list" 2>/dev/null
+        cp "$DATA/.apply.list" "$DATA/.apply.step"
+        skip_usr=$(filter_out "$DATA/.apply.step" "$DATA/.skip.list" "$DATA/.apply.list")
+    fi
+
+    if [ -s "$DATA/.shield.new" ]; then
+        cp "$DATA/.apply.list" "$DATA/.apply.step"
+        skip_shield=$(filter_out "$DATA/.apply.step" "$DATA/.shield.new" "$DATA/.apply.list")
+    fi
+
+    if [ -s "$DATA/.apply.list" ] && add_entries "$DATA/.apply.list"; then
+        cnt=$(line_count "$DATA/.apply.list")
+        cat "$DATA/.apply.list" >> "$DATA/missing.txt"
+    fi
 
     if [ "$SHIELD_PRUNE" = "1" ] && [ -s "$DATA/.removed.raw" ]; then
         pr_out=$(prune_pkgs "$DATA/.removed.raw")
@@ -643,7 +703,7 @@ sync_once() {
     total=$(wc -l < "$DATA/installed.txt" 2>/dev/null)
     if [ "$cnt" -gt 0 ]; then
         log "sync +$cnt template=$TEMPLATE mode=$MODE skip(sys=$skip_sys prot=$skip_prot usr=$skip_usr)"
-        notify "$cnt 个新应用已套用「$TEMPLATE」"
+        notify "$cnt 个应用已套用「$TEMPLATE」"
         echo "本次新套用 $cnt 个 | 跳过：系统 $skip_sys / 保护 $skip_prot / 名单 $skip_usr / 识别 $skip_shield | 已装 $total"
     else
         echo "保持最新 | 跳过：系统 $skip_sys / 保护 $skip_prot / 名单 $skip_usr / 识别 $skip_shield | 已装 $total"

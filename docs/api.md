@@ -35,7 +35,7 @@ hma-autoapply version
 模块版本: 1.1.0
 守护状态: 运行中 pid=3501
 开关    : ENABLE=1
-工作模式: incremental（只处理基线之后新装的应用）
+工作模式: full（全量套用已装应用）
 当前模板: yh黑名单（模板隐藏条目 196 个）
 轮询间隔: 8s
 通知提示: NOTIFY=0
@@ -64,7 +64,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 | `running` | bool | 守护进程是否存活（`pid` 文件 + `kill -0` 双重判断） |
 | `pid` | number | 守护进程 pid，未运行为 `0` |
 | `enable` | number | `ENABLE` 配置值，`1` 开启 |
-| `mode` | string | `incremental` 或 `full` |
+| `mode` | string | `full`（默认）或 `incremental` |
 | `template` | string | 当前模板名 |
 | `interval` | number | 轮询间隔（秒） |
 | `notify` | number | `NOTIFY` 配置值 |
@@ -79,7 +79,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 示例：
 
 ```json
-{"version":"1.2.1","running":true,"pid":3501,"enable":1,"mode":"incremental","template":"yh黑名单","interval":8,"notify":0,"shield":1,"shield_deep":0,"shield_prune":1,"managed":16,"skip":"","installed":650,"scoped":89,"applist":196,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
+{"version":"1.2.3","running":true,"pid":3501,"enable":1,"mode":"full","template":"yh黑名单","interval":8,"notify":0,"shield":1,"shield_deep":0,"shield_prune":1,"managed":0,"skip":"","installed":650,"scoped":282,"applist":25,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
 ```
 
 字段值直接拼接自 Shell 变量，模板名或跳过名单中含 `"` 会破坏 JSON 合法性；模板名建议不含双引号与反斜杠。
@@ -98,7 +98,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 
 `once` 与 `sync` 等价，前台执行一轮同步。
 
-- `once`：按 `MODE` 走增量或全量；
+- `once`：按 `MODE` 执行；`--full` 强制全量；
 - `once --full`：强制全量（候选 = 已安装 − 已在作用域）。
 
 输出两种形态：
@@ -131,7 +131,7 @@ su -c "hma-autoapply templates --json"  # ["yh黑名单","工作资料"]
 | `shield_deep` | `0`/`1` | 新装时追加 APK 结构与授权权限判定 |
 | `shield_prune` | `0`/`1` | 自动回收不在安装列表中的模板与作用域条目（默认 1） |
 | `skip` | 空格分隔包名 | 永不自动套用 |
-| `mode` | `incremental`/`full` | `full` 时每轮都按全量处理，需谨慎 |
+| `mode` | `full`/`incremental` | `full` 为默认，已装第三方应用全部套用；`incremental` 只处理新装 |
 
 ```sh
 su -c 'hma-autoapply set template "yh黑名单"'
@@ -263,7 +263,7 @@ NOTIFY=0
 SHIELD=1
 SHIELD_DEEP=0
 SHIELD_PRUNE=1
-MODE=incremental
+MODE=full
 SKIP_PKGS=""
 PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 ```
