@@ -33,6 +33,7 @@ Android 设备上可直接用 proot 发行版开发；本仓库的构建与校�
 4. 运行校验与打包：
 
 ```sh
+node --test tests/webui-notify.test.cjs  # Node.js 20+，隔离测试，不调用设备 shell
 python3 tools/verify.py
 python3 tools/build_zip.py
 cd dist && sha256sum -c SHA256SUMS

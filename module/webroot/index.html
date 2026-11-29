@@ -27,9 +27,13 @@
         padding:9px 11px;font-size:14px;font-family:inherit;outline:none;min-width:0}
   select,input{max-width:58%}
   textarea{width:100%;min-height:70px;resize:vertical;margin-top:8px}
-  .sw{position:relative;width:46px;height:26px;flex:0 0 auto}
-  .sw input{position:absolute;opacity:0;width:0;height:0}
-  .sw i{position:absolute;inset:0;background:#2c3240;border-radius:99px;transition:.2s}
+  .switch-row{min-height:44px;color:var(--dim);font-size:13.5px;cursor:pointer}
+  .sw{position:relative;width:46px;height:26px;flex:0 0 auto;cursor:pointer}
+  .sw input{position:absolute;inset:0;width:100%;height:100%;max-width:none;padding:0;margin:0;opacity:0;cursor:pointer;z-index:2}
+  .sw input:focus-visible+i{outline:2px solid var(--txt);outline-offset:3px}
+  #saveResult{grid-column:1/-1;margin:0}
+  #saveResult:empty{display:none}
+  .sw i{position:absolute;inset:0;background:#2c3240;border-radius:99px;transition:.2s;pointer-events:none}
   .sw i:before{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;background:#9aa3b5;border-radius:50%;transition:.2s}
   .sw input:checked+i{background:rgba(124,92,255,.35)}
   .sw input:checked+i:before{transform:translateX(20px);background:var(--accent)}
@@ -54,7 +58,7 @@
 </head>
 <body>
 
-<h1>HMA 模板自动套用 <span class="badge" id="ver">v1.0.5</span></h1>
+<h1>HMA 模板自动套用 <span class="badge" id="ver">v1.0.6</span></h1>
 <div class="sub">新装应用自动写入 Hide My Applist 作用域 · 配置改动 8 秒内生效</div>
 
 <div class="grid">
@@ -79,20 +83,21 @@
     <label>轮询间隔（秒）</label>
     <input id="interval" type="number" min="2" max="120" step="1" value="8">
   </div>
-  <div class="row">
-    <label>开启自动套用</label>
-    <span class="sw"><input id="enable" type="checkbox"><i></i></span>
-  </div>
-  <div class="row">
-    <label>应用后发通知</label>
-    <span class="sw"><input id="notify" type="checkbox"><i></i></span>
-  </div>
+  <label class="row switch-row" for="enable">
+    <span>开启自动套用</span>
+    <span class="sw"><input id="enable" type="checkbox" role="switch"><i aria-hidden="true"></i></span>
+  </label>
+  <label class="row switch-row" for="notify">
+    <span>应用后发通知</span>
+    <span class="sw"><input id="notify" type="checkbox" role="switch"><i aria-hidden="true"></i></span>
+  </label>
   <div class="row" style="display:block">
     <label>跳过名单（每行一个包名）</label>
     <textarea id="skip" placeholder="com.tencent.mm&#10;com.eg.android.AlipayGphone"></textarea>
   </div>
   <div class="btns">
     <button class="primary wide" id="save">保存设置</button>
+    <div id="saveResult" class="hint" role="status" aria-live="polite"></div>
     <button id="sync">立即同步</button>
     <button id="full">一次性全量</button>
     <button id="restart">重启守护</button>
@@ -120,7 +125,12 @@
 <script>
 var BIN = '/data/adb/modules/hma_autoapply/bin/hma-autoapply';
 var STATE = null;
-var STYLE = '';
+var fields = {tpl: 'template', mode: 'mode', interval: 'interval', enable: 'enable', notify: 'notify', skip: 'skip'};
+var edited = new Set();
+var saving = false;
+var generation = 0;
+var prefix = '__hmaReply_' + Date.now().toString(36) + '_';
+var sequence = 0;
 
 function $(id) { return document.getElementById(id); }
 
@@ -150,11 +160,13 @@ function render(st) {
   $('sApplist').textContent = st.applist;
   $('sBase').textContent = st.baseline;
   $('sProt').textContent = String(st.protect || '').split(' ').filter(Boolean).length;
-  $('interval').value = st.interval;
-  $('enable').checked = String(st.enable) === '1';
-  $('notify').checked = String(st.notify) === '1';
-  $('mode').value = (st.mode === 'full') ? 'full' : 'incremental';
-  $('skip').value = String(st.skip || '').split(/\s+/).filter(Boolean).join('\n');
+  // 状态卡持续更新；已编辑的控件由用户持有，刷新不能撤销草稿。
+  if (!edited.has('interval')) $('interval').value = st.interval;
+  if (!edited.has('enable')) $('enable').checked = String(st.enable) === '1';
+  if (!edited.has('notify')) $('notify').checked = String(st.notify) === '1';
+  if (!edited.has('mode')) $('mode').value = st.mode;
+  if (!edited.has('skip')) $('skip').value = String(st.skip || '').trim().split(/\s+/).filter(Boolean).join('\n');
+  if (edited.has('tpl')) return;
 
   var sel = $('tpl');
   sel.innerHTML = '';
@@ -174,203 +186,158 @@ function render(st) {
   sel.value = st.template;
 }
 
-function runOnce(style, cmd, cb) {
-  var finished = false;
-  function done(c, o, e) {
-    if (finished) { return; }
-    finished = true;
-    cb((c === undefined || c === null) ? 0 : c, o || '', e || '');
-  }
-  setTimeout(function () { done(-2, '', 'timeout'); }, 3000);
-  try {
-    var ret;
-    if (style === 'A') {
-      ret = ksu.exec(cmd, '{"cwd":"/"}', function (e, o, s) { done(e, o, s); });
-    } else if (style === 'B') {
-      ret = ksu.exec(cmd, { cwd: '/' }, function (e, o, s) { done(e, o, s); });
-    } else if (style === 'C') {
-      ret = ksu.exec(cmd, function (e, o, s) { done(e, o, s); });
-    } else if (style === 'E') {
-      ret = ksu.spawn('/system/bin/sh', ['-c', cmd], '{}', function (e, o, s) { done(e, o, s); });
-    } else {
-      ret = ksu.exec(cmd);
+// KernelSU v3.3.1 的原生 exec 接收全局回调名，随后调用 name(code, stdout, stderr)。
+// 只派发一个模块 CLI 请求；超时并不意味着设备未执行，写操作绝不能自动重放。
+function cli(args, timeout) {
+  return new Promise(function (resolve, reject) {
+    if (!bridgeReady()) { reject(new Error('管理器未提供写入接口')); return; }
+    var name = prefix + (++sequence);
+    var done = false;
+    function finish(err, out) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      delete window[name];
+      if (err) reject(err); else resolve(out);
     }
-    if (ret && typeof ret.then === 'function') {
-      ret.then(function (r) {
-        if (r && typeof r === 'object') {
-          done(r.errno || r.code || 0, r.stdout || r.out || '', r.stderr || r.err || '');
-        } else {
-          done(0, String(r === null || r === undefined ? '' : r), '');
-        }
-      })['catch'](function (x) { done(-3, '', String(x)); });
-    }
-  } catch (err) {
-    done(-4, '', String(err));
-  }
-}
-
-function sh(cmd) {
-  return new Promise(function (resolve) {
-    if (!bridgeReady()) {
-      resolve({ code: -9, out: '', err: 'ksu 桥接未注入' });
-      return;
-    }
-    var styles = STYLE ? [STYLE] : ['A', 'B', 'C', 'E', 'D'];
-    var i = 0;
-    function next() {
-      if (i >= styles.length) {
-        resolve({ code: -5, out: '', err: '全部调用方式失败' });
-        return;
-      }
-      var s = styles[i];
-      i = i + 1;
-      runOnce(s, cmd, function (c, o, e) {
-        if (c >= 0 || o.length > 0) {
-          STYLE = s;
-          resolve({ code: c, out: o, err: e });
-        } else {
-          next();
-        }
-      });
-    }
-    next();
+    var timer = setTimeout(function () { finish(new Error('管理器回调超时，操作结果未确认')); }, timeout || 12000);
+    window[name] = function (code, stdout, stderr) {
+      if (code !== 0) { finish(new Error(short(stderr) || ('模块返回 ' + code))); return; }
+      finish(null, String(stdout == null ? '' : stdout));
+    };
+    try {
+      var quoted = args.map(function (v) { return "'" + String(v).replace(/'/g, "'\\''") + "'"; });
+      window.ksu.exec(BIN + ' ' + quoted.join(' '), '{}', name);
+    } catch (err) { finish(err); }
   });
 }
 
-function quoteCmd(s) {
-  var out = '';
-  var text = String(s);
-  for (var i = 0; i < text.length; i++) {
-    var ch = text.charAt(i);
-    if (ch === '"' || ch === '\\' || ch === '$') { out = out + '\\'; }
-    out = out + ch;
+async function liveStatus() {
+  var out = await cli(['status', '--json']);
+  var line = out.split(/\r?\n/).map(function (s) { return s.trim(); })
+    .find(function (s) { return s.charAt(0) === '{'; });
+  if (!line) throw new Error('模块未返回状态');
+  var st = JSON.parse(line);
+  if (!st || typeof st.running !== 'boolean' || !Array.isArray(st.templates) ||
+      Object.values(fields).some(function (key) { return st[key] == null; })) {
+    throw new Error('模块状态字段不完整');
   }
-  return '"' + out + '"';
+  return st;
 }
 
-function loadStatic() {
+function staticStatus() {
   return new Promise(function (resolve) {
-    if (window.HMA_STATUS) { render(window.HMA_STATUS); resolve(true); return; }
     var s = document.createElement('script');
     s.src = 'status.js?t=' + Date.now();
-    s.onload = function () {
-      if (window.HMA_STATUS) { render(window.HMA_STATUS); resolve(true); }
-      else { resolve(false); }
-    };
-    s.onerror = function () { resolve(false); };
+    s.onload = function () { s.remove(); resolve(window.HMA_STATUS); };
+    s.onerror = function () { s.remove(); resolve(null); };
     document.body.appendChild(s);
   });
 }
 
-function diag() {
-  var keys = bridgeReady() ? Object.keys(ksu).join(',') : '未注入';
-  $('log').textContent =
-    '接口自检\n' +
-    '  ksu 字段: ' + keys + '\n' +
-    '  生效签名: ' + (STYLE || '待探测') + '\n' +
-    '  静态快照: ' + (window.HMA_STATUS ? ('已加载 v' + window.HMA_STATUS.version) : '未加载') + '\n' +
-    '  CLI 路径: ' + BIN;
+async function loadStatus() {
+  if (saving) return;
+  var ticket = ++generation;
+  try {
+    var actual = await liveStatus();
+    if (ticket === generation) render(actual);
+  } catch (err) {
+    if (ticket !== generation) return;
+    var snap = await staticStatus();
+    if (ticket !== generation) return;
+    if (snap) render(snap); else if (!STATE) toast('状态未就绪：' + short(err.message));
+  }
+}
 
+async function loadLog() {
+  try {
+    $('log').textContent = (await cli(['log', '60'])).trim() || '暂无日志';
+    $('logTime').textContent = new Date().toLocaleTimeString();
+  } catch (err) { $('log').textContent = '读取日志失败：' + short(err.message); }
+}
+
+async function diag() {
   var p = $('probe');
   p.style.display = 'block';
-  p.textContent = '探测 exec/spawn 中…';
-  var lines = [];
-  function add(name, c, o, e) {
-    lines.push(name + ': code=' + c + ' | out=' + short(o) + ' | err=' + short(e));
-    p.textContent = lines.join('\n');
+  try {
+    var version = (await cli(['version'])).trim();
+    p.textContent = '管理器回调：已收到 · CLI 版本：' + version;
+  } catch (err) { p.textContent = '管理器回调：' + short(err.message); }
+}
+
+function formValue(id, st) {
+  var el = $(id);
+  if (id === 'enable' || id === 'notify') return el.checked ? '1' : '0';
+  var value = el.value.trim();
+  if (id === 'interval' && (!/^\d+$/.test(value) || +value < 2 || +value > 120)) throw new Error('轮询间隔须为 2–120 秒的整数');
+  if (id === 'interval') return String(+value);
+  if (id === 'mode' && value !== 'incremental' && value !== 'full') throw new Error('工作模式无效');
+  if (id === 'tpl' && (st.templates.indexOf(value) < 0 || !/^[\p{L}\p{N}_ .-]+$/u.test(value))) throw new Error('模板不存在，或名称不适合当前 CLI 的文本写入格式');
+  if (id === 'skip') {
+    var names = value.split(/\s+/).filter(Boolean);
+    if (names.some(function (p) { return !/^[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*$/.test(p); })) throw new Error('跳过名单中有无效包名');
+    return names.join(' ');
   }
-  runOnce('A', 'id', function (c, o, e) { add('A exec(id,json)', c, o, e); });
-  runOnce('B', 'id', function (c, o, e) { add('B exec(id,obj)', c, o, e); });
-  runOnce('C', 'id', function (c, o, e) { add('C exec(id,cb)', c, o, e); });
-  runOnce('D', 'id', function (c, o, e) { add('D exec(id)', c, o, e); });
-  runOnce('E', 'id', function (c, o, e) { add('E spawn(sh -c id)', c, o, e); });
+  return value;
 }
 
-function loadStatus() {
-  return sh(BIN + ' status --json').then(function (r) {
-    var lines = (r.out || '').split('\n');
-    var json = '';
-    for (var i = 0; i < lines.length; i++) {
-      if (lines[i].indexOf('{') === 0) { json = lines[i]; }
+async function save() {
+  if (saving) return;
+  var ids = Array.from(edited);
+  var result = $('saveResult');
+  if (!ids.length) { result.textContent = '设置未更改'; return; }
+  saving = true;
+  ++generation;  // 丢弃已经在途的旧轮询结果。
+  var controls = Object.keys(fields).concat(['save']);
+  controls.forEach(function (id) { $(id).disabled = true; });
+  result.textContent = '正在保存…';
+  try {
+    // 只从实时 CLI 比较和确认；首次显示的静态快照可能已经过期。
+    var before = await liveStatus();
+    var want = {};
+    ids.forEach(function (id) { want[id] = formValue(id, before); });
+    var changed = ids.filter(function (id) { return String(before[fields[id]]) !== want[id]; });
+    for (var id of changed) await cli(['set', fields[id], want[id]]);
+    if (changed.indexOf('enable') !== -1) await cli([want.enable === '1' ? 'start' : 'stop']);
+    var actual = await liveStatus();
+    if (ids.some(function (id) { return String(actual[fields[id]]) !== want[id]; }) ||
+        (changed.indexOf('enable') !== -1 && actual.running !== (want.enable === '1'))) {
+      throw new Error('模块读回值与选择不一致');
     }
-    if (!json) {
-      return loadStatic().then(function (ok) {
-        if (!ok) { toast('读取状态失败：' + (r.err || ('code=' + r.code))); }
-      });
-    }
-    render(JSON.parse(json));
-  });
-}
-
-function loadLog() {
-  return sh(BIN + ' log 60').then(function (r) {
-    if (r.code >= 0 && (r.out || '').length) {
-      $('log').textContent = r.out.trim();
-    }
-    $('logTime').textContent = new Date().toLocaleTimeString();
-  });
-}
-
-function save() {
-  var tpl = $('tpl').value;
-  var iv = parseInt($('interval').value, 10) || 8;
-  var en = $('enable').checked ? 1 : 0;
-  var nt = $('notify').checked ? 1 : 0;
-  var sk = $('skip').value.split('\n').map(function (s) { return s.trim(); })
-    .filter(Boolean).join(' ');
-  var cmds = [];
-  if (STATE && tpl !== STATE.template) { cmds.push('set template ' + quoteCmd(tpl)); }
-  cmds.push('set interval ' + iv);
-  cmds.push('set mode ' + $('mode').value);
-  cmds.push('set enable ' + en);
-  cmds.push('set notify ' + nt);
-  cmds.push('set skip ' + quoteCmd(sk));
-  if (en === 1) { cmds.push('start'); } else { cmds.push('stop'); }
-  var i = 0;
-  function step() {
-    if (i >= cmds.length) {
-      toast('设置已保存');
-      setTimeout(function () { loadStatus().then(loadLog); }, 600);
-      return;
-    }
-    sh(BIN + ' ' + cmds[i]).then(function () { i = i + 1; step(); });
+    edited.clear();
+    render(actual);
+    result.textContent = ids.includes('notify') ? ('已保存：应用后发通知' + (String(actual.notify) === '1' ? '已开启' : '已关闭')) : '设置已保存';
+  } catch (err) {
+    result.textContent = '保存未确认：' + short(err.message) + '。已保留选择。';
+  } finally {
+    saving = false;
+    controls.forEach(function (id) { $(id).disabled = false; });
   }
-  step();
 }
 
+Object.keys(fields).forEach(function (id) {
+  function mark() { edited.add(id); $('saveResult').textContent = '有未保存的设置'; }
+  $(id).addEventListener('change', mark);
+  $(id).addEventListener('input', mark);
+});
 $('save').onclick = save;
-$('sync').onclick = function () {
-  toast('正在同步…');
-  sh(BIN + ' once').then(function (r) {
-    toast((r.out || '').trim() || '完成');
-    setTimeout(function () { loadStatus().then(loadLog); }, 800);
-  });
-};
-$('full').onclick = function () {
-  toast('全量同步中…');
-  sh(BIN + ' once --full').then(function (r) {
-    toast((r.out || '').trim() || '完成');
-    setTimeout(function () { loadStatus().then(loadLog); }, 800);
-  });
-};
-$('start').onclick = function () {
-  sh(BIN + ' start').then(function (r) { toast((r.out || '').trim() || '已启动'); loadStatus(); });
-};
-$('stop').onclick = function () {
-  sh(BIN + ' stop').then(function (r) { toast((r.out || '').trim() || '已停止'); loadStatus(); });
-};
-$('restart').onclick = function () {
-  sh(BIN + ' restart').then(function () { toast('守护已重启'); loadStatus(); });
-};
-$('baseline').onclick = function () {
-  sh(BIN + ' baseline reset').then(function (r) { toast((r.out || '').trim() || '基线已重建'); loadStatus(); });
-};
+var actions = {sync:['once'], full:['once', '--full'], start:['start'], stop:['stop'], restart:['restart'], baseline:['baseline', 'reset']};
+Object.keys(actions).forEach(function (id) {
+  $(id).onclick = async function () {
+    var button = $(id);
+    button.disabled = true;
+    try { toast((await cli(actions[id], 120000)).trim() || '操作已返回'); }
+    catch (err) { toast('操作未确认：' + short(err.message)); }
+    finally { button.disabled = false; }
+    loadStatus();
+  };
+});
 $('diagBtn').onclick = diag;
-$('refresh').onclick = function () { loadStatus().then(loadLog); toast('已刷新'); };
+$('refresh').onclick = function () { loadStatus(); loadLog(); };
 
-loadStatic();
-setTimeout(function () { loadStatus(); }, 300);
-setInterval(function () { loadStatus(); }, 15000);
+if (window.HMA_STATUS) render(window.HMA_STATUS);
+setTimeout(function () { loadStatus(); loadLog(); }, 300);
+setInterval(loadStatus, 15000);
 </script>
 </body>
 </html>

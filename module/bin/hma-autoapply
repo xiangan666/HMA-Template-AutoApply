@@ -1,9 +1,9 @@
 #!/system/bin/sh
 # ============================================================
-# hma-autoapply 1.0.5
+# hma-autoapply 1.0.6
 # 新装应用自动套用 Hide My Applist 模板（KernelSU 模块）
 # ------------------------------------------------------------
-# 1.0.5：版本与文档整理，功能同 1.0.4（状态快照、双写配置、增量模式）。
+# 1.0.6：修复 WebUI 开关无法点击、刷新覆盖未保存设置；其余同 1.0.5。
 # 1.0.1 起的安全策略：
 #   - 默认 MODE=incremental：只处理「基线之后新装」的应用，
 #     装机那一刻已有的应用一律跳过，避免把启动器/系统组件卷进去；
@@ -21,7 +21,7 @@
 #   hma-autoapply use-template <名> | baseline [reset] | protect [list|add|del]
 #   hma-autoapply log [n] | version
 # ============================================================
-VERSION="1.0.5"
+VERSION="1.0.6"
 DATA="/data/adb/hma_autoapply"
 CONF="$DATA/config.sh"
 LOGF="$DATA/log.txt"
@@ -265,8 +265,14 @@ status_json() {
 write_status_js() {
     sj="/data/adb/modules/hma_autoapply/webroot/status.js"
     [ -d "$(dirname "$sj")" ] || return 0
-    printf 'window.HMA_STATUS=%s;\n' "$(status_json)" > "$sj" 2>/dev/null && chmod 644 "$sj" 2>/dev/null
-    return 0
+    # 守护与 CLI 可能同时刷新快照。用同目录独立临时文件，避免页面读到半段 JS。
+    tmp_sj=$(mktemp "${sj}.XXXXXX") || return 1
+    if status_text=$(status_json) && printf 'window.HMA_STATUS=%s;\n' "$status_text" > "$tmp_sj" &&
+        chmod 644 "$tmp_sj" && mv -f "$tmp_sj" "$sj"; then
+        return 0
+    fi
+    rm -f "$tmp_sj"
+    return 1
 }
 
 do_status() {
@@ -369,7 +375,14 @@ case "$1" in
             template) do_use_template "$val" ;;
             interval) INTERVAL="$val"; save_conf; echo "INTERVAL=$val 已保存" ;;
             enable) ENABLE="$val"; save_conf; echo "ENABLE=$val 已保存" ;;
-            notify) NOTIFY="$val"; save_conf; echo "NOTIFY=$val 已保存" ;;
+            notify)
+                case "$val" in 0|1) ;; *) echo 'NOTIFY 取值为 0 或 1' >&2; exit 2 ;; esac
+                NOTIFY="$val"
+                save_conf || { echo '通知配置写入失败' >&2; exit 1; }
+                # 停止守护时也要刷新 WebUI 的只读快照；保存是否成功以 get/status 读回为准。
+                write_status_js
+                echo "NOTIFY=$val 已保存"
+                ;;
             skip) SKIP_PKGS="$val"; save_conf; echo "SKIP_PKGS=$val 已保存" ;;
             mode) MODE="$val"; save_conf; echo "MODE=$val 已保存" ;;
             *) echo "可设置项: template|interval|enable|notify|skip|mode" ;;

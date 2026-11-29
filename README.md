@@ -3,7 +3,7 @@
 给 Hide My Applist（HMA）补上「新装应用自动套用模板」的能力：守护进程按固定间隔比对已安装应用与基线，把新装应用写进指定模板的作用域，同时维护 HMA 的应用私有配置与 hook 系统配置两份文件。
 
 - 模块 id：`hma_autoapply`
-- 当前版本：`1.0.5`（`versionCode` 10005，见 `VERSION` 与 `CHANGELOG.md`）
+- 当前版本：`1.0.6`（`versionCode` 10006，见 `VERSION` 与 `CHANGELOG.md`）
 - 交付状态：本地交付，仓库尚未配置远程，`dist/` 内含可直接刷入的 zip 与 SHA-256 摘要
 
 ## 用途
@@ -17,6 +17,7 @@ HMA 3.8.x 只能逐个应用手动勾选模板，配置结构里只有 `scope`�
 | 模板可选 | WebUI 下拉列出 HMA 内全部模板；也可用 `use-template` 整体切换并改写既有条目 |
 | 安全默认 | 默认 `incremental`，系统应用与 15 项保护名单（桌面、SystemUI、设置、KSU、LSPosed、HMA 自身等）永不写入 |
 | 可调参数 | 轮询间隔 2–120 秒、开关、通知、跳过名单 |
+| 通知设置 | 点「应用后发通知」整行切换，再点「保存设置」。界面从模块读回后才提示「已保存」；只有实际套用新应用才发通知 |
 | 可观测 | `status` / `status --json` / `log`，WebUI 读取守护进程写出的静态状态快照 |
 | 安全写回 | `cat >` 覆盖保持 inode，属主 `u0_a353:u0_a353`、`0600`、SELinux 上下文不变 |
 
@@ -34,16 +35,16 @@ HMA 3.8.x 只能逐个应用手动勾选模板，配置结构里只有 `scope`�
 
 ## 安装
 
-1. 取 `dist/hma_autoapply_1.0.5.zip`，在 KSU 管理器「模块 → 从本地安装」中选择；或命令行：
+1. 取 `dist/hma_autoapply_1.0.6.zip`，在 KSU 管理器「模块 → 从本地安装」中选择；或命令行：
 
 ```sh
-su -c "ksud module install /sdcard/Download/hma_autoapply_1.0.5.zip"
+su -c "ksud module install /sdcard/Download/hma_autoapply_1.0.6.zip"
 ```
 
 2. 安装脚本会创建 `/data/adb/hma_autoapply/config.sh`、修正脚本执行位、建立 `hma-autoapply` 命令入口，并尝试拉起守护进程。
 3. 重启后 `service.sh` 自动常驻，无需再次操作。
 
-升级：直接刷入新 zip，配置、日志、基线保留。回滚：刷回 `dist/hma_autoapply_1.0.4.zip`。详见 [docs/deployment.md](docs/deployment.md)。
+升级：直接刷入新 zip，配置、日志、基线保留。回滚：刷回 `dist/hma_autoapply_1.0.5.zip`。详见 [docs/deployment.md](docs/deployment.md)。
 
 ## 最小可运行示例
 
@@ -59,7 +60,7 @@ su -c "hma-autoapply once"
 su -c "hma-autoapply status --json"
 ```
 
-预期：`status` 输出「模块版本: 1.0.5」「守护状态: 运行中 pid=…」，`once` 输出「本次新套用 N 个 …」或「保持最新 …」，`status --json` 中 `scoped` 与应用配置实际条数一致。
+预期：`status` 输出「模块版本: 1.0.6」「守护状态: 运行中 pid=…」，`once` 输出「本次新套用 N 个 …」或「保持最新 …」，`status --json` 中 `scoped` 与应用配置实际条数一致。
 
 ## 常用命令
 
@@ -89,7 +90,7 @@ hma-autoapply log [n] | version | config
 HMA-Template-AutoApply/
 ├── README.md                  # 本文件：用途、安装、示例、文档导航
 ├── CHANGELOG.md               # 版本历史（Keep a Changelog）
-├── VERSION                    # 版本事实源：1.0.5
+├── VERSION                    # 版本事实源：1.0.6
 ├── LICENSE                    # 授权状态与版权声明（当前为专有授权）
 ├── CONTRIBUTING.md            # 开发环境、检查与提交流程
 ├── SECURITY.md                # 支持范围与漏洞上报
@@ -116,12 +117,13 @@ HMA-Template-AutoApply/
 ├── docs/                      # 设计与运维文档，入口见下方导航
 ├── legacy/90_hma_autoapply.sh # 0.9 原型（service.d 单文件版），仅存档
 ├── snapshots/                 # 线上 HMA 配置快照
-└── dist/                      # 构建产物：1.0.4（回滚用）与 1.0.5
+└── dist/                      # 构建产物：1.0.5（回滚用）与 1.0.6
 ```
 
 ## 验证入口
 
 ```sh
+node --test tests/webui-notify.test.cjs  # WebUI 行为回归，开发机需 Node.js 20+
 python3 tools/verify.py      # 全量校验：版本一致性 / sh -n / py_compile / HTML 配平 / 文档齐备 / 敏感信息
 python3 tools/build_zip.py   # 重新打包，输出文件清单与 dist 路径
 cd dist && sha256sum -c SHA256SUMS

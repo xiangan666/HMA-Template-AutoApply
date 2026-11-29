@@ -19,7 +19,7 @@
 ```sh
 cd HMA-Template-AutoApply
 python3 tools/verify.py        # 先校验，失败即停
-python3 tools/build_zip.py     # 产出 dist/hma_autoapply_1.0.5.zip
+python3 tools/build_zip.py     # 产出 dist/hma_autoapply_1.0.6.zip
 ```
 
 `build_zip.py` 以 `module/` 为根，逐文件写入 zip：
@@ -35,34 +35,33 @@ python3 tools/build_zip.py     # 产出 dist/hma_autoapply_1.0.5.zip
 
 ```sh
 python3 tools/verify.py
-# [ok] VERSION=1.0.5 与 module.prop/bin/index.html 一致
+# [ok] VERSION=1.0.6 与 module.prop/bin/index.html 一致
 # [ok] sh -n: 6 个脚本
-# [ok] py_compile: 7 个脚本
+# [ok] py_compile: 6 个脚本
 # [ok] HTML 标签配平: module/webroot/index.html
 # [ok] 文档齐备: 11 项
 # [ok] 敏感信息扫描: 无命中
-# [ok] dist/hma_autoapply_1.0.5.zip 清单与版本一致
+# [ok] dist/hma_autoapply_1.0.6.zip 清单与版本一致
 ```
 
-失败时脚本以非零码退出并列出条目。CI 使用同一命令，见 `.github/workflows/verify.yml`。
+开发机另运行 `node --test tests/webui-notify.test.cjs`（Node.js 20+），覆盖成功、超时、读回不一致与重复点击。模块运行无需 Node.js。失败时校验以非零码退出。CI 使用同一命令，见 `.github/workflows/verify.yml`。
 
 产物摘要：
 
 ```sh
-cd dist && sha256sum hma_autoapply_1.0.5.zip > SHA256SUMS && cat SHA256SUMS
-cd dist && sha256sum -c SHA256SUMS
+(cd dist && sha256sum -c SHA256SUMS)
 ```
 
 ## 4. 安装
 
 ### 4.1 管理器
 
-KSU 管理器 → 模块 → 从本地安装 → 选择 `dist/hma_autoapply_1.0.5.zip` → 重启（或直接执行 `hma-autoapply start`）。
+KSU 管理器 → 模块 → 从本地安装 → 选择 `dist/hma_autoapply_1.0.6.zip` → 重启（或直接执行 `hma-autoapply start`）。
 
 ### 4.2 命令行
 
 ```sh
-su -c "ksud module install /storage/emulated/0/Download/项目开发/临时/HMA-Template-AutoApply/dist/hma_autoapply_1.0.5.zip"
+su -c "ksud module install /storage/emulated/0/Download/项目开发/临时/HMA-Template-AutoApply/dist/hma_autoapply_1.0.6.zip"
 su -c "hma-autoapply status"
 ```
 
@@ -77,7 +76,7 @@ su -c "hma-autoapply status"
 ### 4.3 安装后核对
 
 ```sh
-su -c "hma-autoapply version"                 # 1.0.5
+su -c "hma-autoapply version"                 # 1.0.6
 su -c "hma-autoapply status"                  # 守护状态、模板、作用域条数
 su -c "ls -l /data/adb/modules/hma_autoapply/webroot/status.js"   # 状态快照存在
 su -c "ls -l /data/user/0/com.tsng.hidemyapplist/files/config.json"  # u0_a353 u0_a353 0600
@@ -96,7 +95,7 @@ su -c "hma-autoapply log 20"
 ## 6. 回滚
 
 ```sh
-su -c "ksud module install /storage/emulated/0/Download/项目开发/临时/HMA-Template-AutoApply/dist/hma_autoapply_1.0.4.zip"
+su -c "ksud module install /storage/emulated/0/Download/项目开发/临时/HMA-Template-AutoApply/dist/hma_autoapply_1.0.5.zip"
 su -c "hma-autoapply status"
 ```
 
@@ -120,8 +119,8 @@ su -c "hma-autoapply set enable 0"
 
 | 文件 | 用途 |
 | --- | --- |
-| `dist/hma_autoapply_1.0.5.zip` | 本版模块，可直接刷入 |
-| `dist/hma_autoapply_1.0.4.zip` | 上一版，回滚用 |
+| `dist/hma_autoapply_1.0.6.zip` | 本版模块，可直接刷入 |
+| `dist/hma_autoapply_1.0.5.zip` | 上一版，回滚用 |
 | `dist/SHA256SUMS` | 上述两个 zip 的 SHA-256 摘要 |
 | `docs/安装与验收记录.md` | 本机安装与验收原始输出 |
 | `LICENSE` | 授权状态（当前专有，分发前需授权） |
@@ -131,9 +130,9 @@ su -c "hma-autoapply set enable 0"
 ## 8. 本地交付清单
 
 - [x] 11 类必备文档就位（README、CHANGELOG、LICENSE、CONTRIBUTING、SECURITY、CODE_OF_CONDUCT、architecture、api、deployment、troubleshooting、ADR）
-- [x] 版本事实源统一为 `1.0.5`（`VERSION`、`module.prop`、CLI、WebUI、CHANGELOG）
+- [x] 版本事实源统一为 `1.0.6`（`VERSION`、`module.prop`、CLI、WebUI、CHANGELOG）
 - [x] `tools/verify.py` 全部通过
-- [x] `tools/build_zip.py` 产出 `dist/hma_autoapply_1.0.5.zip`
+- [x] `tools/build_zip.py` 产出 `dist/hma_autoapply_1.0.6.zip`
 - [x] `dist/SHA256SUMS` 生成并复核
 - [x] 本地 Git 提交完成，提交 SHA 记录在交付说明中
 - [ ] 推送远程、打标签、创建 Release（等待远程发布指令）
@@ -143,9 +142,9 @@ su -c "hma-autoapply set enable 0"
 以下步骤在获得远程发布指令后执行，当前不适用：
 
 1. `git remote add origin <目标仓库>`，确认 `git remote -v`；
-2. 推送 `main` 与标签 `v1.0.5`；
-3. `gh release create v1.0.5 --verify-tag --notes-file <发布说明>`；
-4. 上传 `hma_autoapply_1.0.5.zip` 与 `SHA256SUMS`，核对下载摘要；
+2. 推送 `main` 与标签 `v1.0.6`；
+3. `gh release create v1.0.6 --verify-tag --notes-file <发布说明>`；
+4. 上传 `hma_autoapply_1.0.6.zip` 与 `SHA256SUMS`，核对下载摘要；
 5. 确认 Release 非草稿、`latest` 指向正确、标签指向交付提交。
 
 ## 10. 环境记录

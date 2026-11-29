@@ -34,6 +34,9 @@ jobs:
       - name: 核对交付产物摘要
         run: cd dist && sha256sum -c SHA256SUMS
 
+      - name: 通知开关与保存回归
+        run: node --test tests/webui-notify.test.cjs
+
       - name: 项目自检（版本、语法、文档、链接、敏感信息、产物）
         run: python3 tools/verify.py
 

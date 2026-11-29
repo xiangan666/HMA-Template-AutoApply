@@ -168,14 +168,27 @@ def check_python() -> None:
 class TagBalance(html.parser.HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.stack: list[str] = []
+        self.stack: list[tuple[str, set[str]]] = []
         self.errors: list[str] = []
         self.notes: list[str] = []
+
+    @staticmethod
+    def _classes(attrs) -> set[str]:
+        for k, v in attrs:
+            if k == "class" and v:
+                return set(v.split())
+        return set()
+
+    def _row_ancestor(self) -> bool:
+        return any(t == "div" and "row" in c for t, c in self.stack)
 
     def handle_starttag(self, tag: str, attrs) -> None:
         if tag in VOID_TAGS:
             return
-        self.stack.append(tag)
+        classes = self._classes(attrs)
+        if tag == "div" and "row" in classes and self._row_ancestor():
+            self.errors.append("div.row 嵌套在另一个 div.row 内，表单行会挤成一行")
+        self.stack.append((tag, classes))
 
     def handle_startendtag(self, tag: str, attrs) -> None:
         return
@@ -183,22 +196,22 @@ class TagBalance(html.parser.HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag in VOID_TAGS:
             return
-        if self.stack and self.stack[-1] == tag:
+        tags = [t for t, _ in self.stack]
+        if tags and tags[-1] == tag:
             self.stack.pop()
             return
-        if tag in self.stack:
-            while self.stack and self.stack[-1] != tag:
-                dropped = self.stack.pop()
+        if tag in tags:
+            idx = len(tags) - 1 - tags[::-1].index(tag)
+            for dropped in [t for t, _ in self.stack[idx + 1:]]:
                 if dropped not in OPTIONAL_CLOSE:
                     self.notes.append(f"<{dropped}> 未显式闭合（位于 </{tag}> 前）")
-            if self.stack:
-                self.stack.pop()
+            del self.stack[idx:]
             return
         self.errors.append(f"多余的 </{tag}>")
 
     def close(self) -> None:
         super().close()
-        for tag in self.stack:
+        for tag, _ in self.stack:
             if tag not in OPTIONAL_CLOSE:
                 self.errors.append(f"<{tag}> 未闭合")
 

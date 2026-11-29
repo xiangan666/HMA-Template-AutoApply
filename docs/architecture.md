@@ -21,7 +21,7 @@
 ## 2. 依赖方向
 
 ```
-webroot/index.html ──(ksu.exec / ksu.spawn)──▶ bin/hma-autoapply ──▶ HMA 应用配置
+webroot/index.html ──(ksu.exec，具名回调)──▶ bin/hma-autoapply ──▶ HMA 应用配置
         │                                          │            └──▶ HMA hook 配置
         └──(script src=status.js)──▶ webroot/status.js ◀──(每轮写入)──┘
                                                    │
@@ -113,8 +113,8 @@ HMA 有两条读取路径：
 
 - `status_json()` 输出单行 JSON，字段固定，供 CLI、脚本与页面共用；
 - 每轮同步与 `start`/`stop` 后调用 `write_status_js()`，把 `window.HMA_STATUS={...}` 写入 `/data/adb/modules/hma_autoapply/webroot/status.js`；
-- 页面先执行 `<script src="status.js">`，`loadStatic()` 直接渲染；`ksu.exec`/`ksu.spawn` 可用时再叠加实时刷新；
-- 按钮操作仍走 CLI：页面按 A/B/C/D（`ksu.exec` 四种签名）到 E（`ksu.spawn`）依次尝试，首个成功即记忆签名。
+- 页面先执行 `<script src="status.js">`，`loadStatic()` 直接渲染；`ksu.exec` 可用时再叠加实时刷新；
+- 按钮操作走 CLI 的具名回调。确认保存要核对实时读回值；禁止使用快照或重放写操作来判断成功。
 
 ## 6. 关键取舍
 
@@ -123,7 +123,7 @@ HMA 有两条读取路径：
 | 配置写入方式 | `sed` 文本替换 | Android 自带环境无 `jq`/`python`，依赖越少越稳；`cat >` 保 inode | 依赖 HMA 配置为紧凑单行 JSON；模板名含 `"`、`|` 等字符时替换会失败 |
 | 默认模式 | `incremental` | 全量套用会把桌面、SystemUI 卷入作用域，代价极高（见事故复盘） | 首次装机不自动覆盖存量应用，需要时手动 `once --full` |
 | 双写两份配置 | 每次写操作同步发布 | hook 只读系统配置，单写无效 | 写入量翻倍；HMA 界面回写时可能覆盖，需要下一轮自愈补齐 |
-| 状态传递 | 静态 `status.js` + 桥接兜底 | 该 KSU 版本的 `exec` 回调不可靠 | 状态最多滞后一个轮询周期 |
+| 状态传递 | 静态 `status.js` + 桥接兜底 | 读状态与确认写入分别处理，读失败仍可展示快照 | 状态最多滞后一个轮询周期 |
 | 单实例 | `pid` 文件 + `pkill -f` | 防止 `service.sh` 与手动 `start` 并发拉起 | 进程名匹配可能误杀同名的用户脚本 |
 | 日志 | 单文件追加 | 现场排错优先，实现简单 | 不轮转，长期运行需手动清理 |
 

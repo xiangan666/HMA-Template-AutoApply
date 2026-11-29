@@ -32,7 +32,7 @@ hma-autoapply version
 输出人类可读的状态块：
 
 ```
-模块版本: 1.0.5
+模块版本: 1.0.6
 守护状态: 运行中 pid=3501
 开关    : ENABLE=1
 工作模式: incremental（只处理基线之后新装的应用）
@@ -56,7 +56,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `version` | string | CLI 版本，如 `1.0.5` |
+| `version` | string | CLI 版本，如 `1.0.6` |
 | `running` | bool | 守护进程是否存活（`pid` 文件 + `kill -0` 双重判断） |
 | `pid` | number | 守护进程 pid，未运行为 `0` |
 | `enable` | number | `ENABLE` 配置值，`1` 开启 |
@@ -75,7 +75,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 示例：
 
 ```json
-{"version":"1.0.5","running":true,"pid":3501,"enable":1,"mode":"incremental","template":"yh黑名单","interval":8,"notify":0,"skip":"","installed":650,"scoped":89,"applist":196,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
+{"version":"1.0.6","running":true,"pid":3501,"enable":1,"mode":"incremental","template":"yh黑名单","interval":8,"notify":0,"skip":"","installed":650,"scoped":89,"applist":196,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
 ```
 
 字段值直接拼接自 Shell 变量，模板名或跳过名单中含 `"` 会破坏 JSON 合法性；模板名建议不含双引号与反斜杠。
@@ -192,7 +192,7 @@ su -c "hma-autoapply publish"
 
 ```sh
 su -c "hma-autoapply log 80"   # 等价 tail -n 80 /data/adb/hma_autoapply/log.txt
-su -c "hma-autoapply version"  # 1.0.5
+su -c "hma-autoapply version"  # 1.0.6
 ```
 
 `log` 缺省 40 行。日志格式：`YYYY-MM-DD HH:MM:SS <动作> <细节>`，动作包括 `daemon start`、`daemon exit`、`baseline init`、`sync +N`、`add:`、`del:`、`publish:`、`template:`、`stop`。
@@ -218,27 +218,15 @@ PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 
 页面不发起网络请求，只通过 KSU 注入对象调用 CLI。
 
-### 3.1 状态来源
+### 3.1 状态与草稿
 
-| 顺序 | 来源 | 说明 |
-| --- | --- | --- |
-| 1 | `<script src="status.js">` | 守护进程写出的 `window.HMA_STATUS`，打开即用 |
-| 2 | `status.js?t=<时间戳>` 动态注入 | 手动「刷新」时绕过缓存 |
-| 3 | `ksu.exec` / `ksu.spawn` 执行 `status --json` | 桥接可用时获取实时值，并叠加日志 |
+打开页面时可先渲染 `status.js` 快照；随后通过 CLI 的 `status --json` 获取实时值。读失败时页面以新的查询参数重新加载快照。快照是只读数据，不能用来确认保存。编辑中的字段保留草稿，状态卡照常刷新。
 
-### 3.2 桥接调用签名
+### 3.2 桥接与保存确认
 
-页面依次尝试，成功即记忆：
+针对 [KernelSU v3.3.1 的 WebViewInterface](https://github.com/tiann/KernelSU/blob/v3.3.1/manager/app/src/main/java/me/weishu/kernelsu/ui/webui/WebViewInterface.kt)，页面调用 `ksu.exec(command, '{}', callbackName)`。第三个实参是预先注册在 `window` 上的唯一函数名；回调按 `(code, stdout, stderr)` 返回。完成或超时即释放回调，写请求只派发一次。
 
-| 标记 | 调用 |
-| --- | --- |
-| A | `ksu.exec(cmd, opts, callback)` |
-| B | `ksu.exec(cmd, callback)` |
-| C | `ksu.exec(cmd, opts)` 返回 Promise |
-| D | `ksu.exec(cmd)` 返回字符串 |
-| E | `ksu.spawn('/system/bin/sh', ['-c', cmd], '{}', callback)` |
-
-全部失败时，页面顶部提示桥接不可用，状态区退回 `status.js` 内容，配置修改需改用 CLI。
+保存前读实时状态，只写已编辑且有差异的键；每条写命令成功后，再用 `status --json` 整体验证编辑值。设置不一致、非零返回或超时，保留草稿并显示「保存未确认」。若命令已经在设备上执行但回调丢失，可用 `get notify` 区分已写和未写；再次保存也会先读当前值。仅修改 `notify` 时不会重启守护或修改 `enable`。
 
 ### 3.3 页面操作与对应命令
 
@@ -253,11 +241,11 @@ PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 | 启动 / 停止 / 重启 | `start` / `stop` / `restart` |
 | 刷新状态 | `status --json` |
 | 日志 | `log 60` |
-| 接口自检 | `id`（分别经 A–E 五种签名执行） |
+| 接口自检 | `version`（确认管理器回调与 CLI 版本） |
 
 ## 4. 退出码与错误处理
 
-当前实现所有分支最终 `exit 0`，命令是否生效以标准输出与 `log.txt` 为准。脚本内的失败路径：
+`set notify` 仅接受 `0` 或 `1`，非法值退出码 2，配置写入失败退出码 1。多数既有分支仍以 0 结束，因此 WebUI 以保存后的实时配置读回作为最终确认。脚本内的失败路径：
 
 | 场景 | 表现 |
 | --- | --- |

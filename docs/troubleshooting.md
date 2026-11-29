@@ -84,32 +84,14 @@ su -c "hma-autoapply status" | grep "Hook 配置"
 
 ## 3. WebUI 打开后状态全是「—」、模板下拉为空
 
-**原因**（按概率排序）：
-
-1. `ksu.exec` 在该管理器版本上存在但不回调，页面拿不到结果；
-2. 页面脚本未执行（缓存、WebView 复用旧页面）；
-3. `status.js` 尚未生成（守护从未运行过）。
-
-**诊断**：
+页面会先读快照，再用 `status --json` 更新。运行「接口自检」可核对管理器是否返回 CLI 版本；先检查当前运行版本和快照是否存在：
 
 ```sh
-su -c "ls -l /data/adb/modules/hma_autoapply/webroot/status.js"
-su -c "head -c 200 /data/adb/modules/hma_autoapply/webroot/status.js"
+su -c 'hma-autoapply version'
+su -c 'ls -l /data/adb/modules/hma_autoapply/webroot/status.js'
 ```
 
-**处理**：
-
-```sh
-# 1) 手动生成快照
-su -c "hma-autoapply status >/dev/null"
-
-# 2) 让管理器重新加载 WebUI
-su -c "am force-stop me.weishu.kernelsu"     # 包名以实际管理器为准
-
-# 3) 重新打开 WebUI，状态应来自 status.js
-```
-
-页面顶部「接口自检」会显示 `ksu` 对象字段与 A–E 五种签名的执行结果。若五种全部失败，状态仍可由 `status.js` 提供，但按钮操作需改用 CLI。
+静态快照可供只读展示；它不是写入接口。更新页面后退出模块 WebUI 再打开即可。读状态不会生成快照，守护同步或设置通知才会刷新快照。
 
 ## 4. 页面版本号一直是旧值
 
@@ -117,19 +99,17 @@ su -c "am force-stop me.weishu.kernelsu"     # 包名以实际管理器为准
 
 **原因**：徽章为静态占位，正常由 JS 用 `status.version` 覆盖；脚本未执行时保留占位值。
 
-**处理**：先按第 3 节处理；确认 `status.js` 中 `"version":"1.0.5"` 后强制停止管理器再打开。也可直接查看 `hma-autoapply version` 判断真实版本，徽章不代表安装版本。
+**处理**：先按第 3 节处理；确认 `status.js` 中 `"version":"1.0.6"` 后强制停止管理器再打开。也可直接查看 `hma-autoapply version` 判断真实版本，徽章不代表安装版本。
 
-## 5. 按钮点了没反应
+## 5. 通知开关能点，重新打开却是关的
 
-**诊断**：打开「接口自检」，看是否输出 `id` 的 uid。全部失败即桥接不可用。
-
-**处理**：用 CLI 完成同样操作：
+点「应用后发通知」整行切换，再点「保存设置」。颜色变化只代表当前选择；「已保存：应用后发通知已开启」表示模块实时读回也为开。可独立核对：
 
 ```sh
-su -c "hma-autoapply once"
-su -c "hma-autoapply restart"
-su -c 'hma-autoapply set template "yh黑名单"'
+su -c 'hma-autoapply get notify'  # 1：开启；0：关闭
 ```
+
+如果提示「保存未确认」，保留页面草稿，点「接口自检」核对版本与回调。重新打开该模块的 WebUI 可加载已安装的新页面。只有实际套用新应用才会发通知；保存本身、守护停止、扫描无新增都不会发通知。
 
 ## 6. `hma-autoapply: not found`
 
