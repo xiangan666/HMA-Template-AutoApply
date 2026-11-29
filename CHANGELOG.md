@@ -1,0 +1,109 @@
+# 变更记录
+
+本文件记录 `HMA-Template-AutoApply` 的所有用户可见变更，格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。
+
+版本事实源为仓库根目录的 `VERSION`，并与 `module/module.prop`（`version` / `versionCode`）、`module/bin/hma-autoapply`（`VERSION=`）、`module/webroot/index.html`（版本徽章）保持一致，由 `python3 tools/verify.py` 校验。
+
+## [Unreleased]
+
+暂无未发布变更。
+
+## [1.0.5] - 2026-11-29
+
+交付方式：本地交付（2026-11-29），仓库未配置远程，产物与提交均留在本机。
+
+本版为文档与构建维护版，模块运行时行为与 v1.0.4 一致。
+
+### 新增
+
+- `VERSION` 文件作为版本事实源，供打包脚本、校验脚本与文档引用。
+- `tools/verify.py`：一键校验版本一致性、Shell 语法、Python 语法、WebUI 标签配平、文档齐备性、敏感信息与 dist 产物摘要。
+- `.github/workflows/verify.yml`：在推送与 PR 时执行与本地相同的校验与打包步骤。
+- `.gitattributes`、`.editorconfig`：统一 UTF-8、LF 换行与缩进，避免 Windows 检出破坏 Shell 脚本。
+- `docs/architecture.md`、`docs/api.md`、`docs/deployment.md`、`docs/troubleshooting.md`、`docs/adr/`：模块架构、CLI/WebUI 接口、部署与回滚、故障排查与架构决策记录。
+- `CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`LICENSE`：协作流程、漏洞上报、行为准则与授权状态。
+
+### 变更
+
+- 版本由 `1.0.4` 升至 `1.0.5`（`versionCode` 10005）。PATCH 级：无接口与行为变更，仅文档、构建与元数据维护。
+- `module/module.prop` 的 `author` 字段由 `operit` 改为 `相安`；`description` 同步为本版说明。
+- `README.md` 重写：补充支持环境、安装、最小示例、验证入口与文档导航，目录结构与命令表按当前代码修订。
+- `dist/` 仅保留 `hma_autoapply_1.0.4.zip`（上一版，用于回滚）与 `hma_autoapply_1.0.5.zip`（本版）；1.0.0–1.0.3 的历史产物移出。
+
+### 修复
+
+- `customize.sh` 安装时打印的版本硬编码为 `v1.0.0`，改为读取 `module.prop` 的 `version`。
+- `customize.sh` 在 `modules_update` 阶段把 `/data/adb/ksu/bin/hma-autoapply` 指向临时目录，重启后符号链接悬空；改为优先指向 `/data/adb/modules/hma_autoapply`，并由 `service.sh` 每次开机重建。
+- `customize.sh` 首次写入的默认配置缺少 `MODE` 与 `PROTECT_PKGS`，与 CLI 的默认值不一致。
+
+### 升级说明
+
+- 覆盖安装即可，`/data/adb/hma_autoapply/config.sh`、日志与基线在升级时保留，无需迁移。
+- 回滚：刷回 `dist/hma_autoapply_1.0.4.zip`，配置与 HMA 中已写入的作用域条目不受影响。
+
+## [1.0.4] - 2026-11-29
+
+### 新增
+
+- 守护进程每轮把状态写成静态快照 `module/webroot/status.js`（`window.HMA_STATUS={...}`），WebUI 打开即读，不再依赖 `ksu.exec` 回调。
+- WebUI `loadStatic()` 回退：桥接不可用时改用 `<script src="status.js?t=...">` 拉取状态。
+- 「接口自检」扩展到 5 种签名：4 种 `ksu.exec` 变体 + `ksu.spawn('/system/bin/sh', ['-c', cmd], ...)`。
+
+### 修复
+
+- KSU 管理器 WebUI 中 `ksu.exec` 存在但任何签名都拿不到回调时，页面状态、模板下拉、日志全部为空的问题。
+
+## [1.0.3] - 2026-11-29
+
+### 新增
+
+- WebUI 等待桥接注入（最多 6 秒）、`ksu.exec` 四种签名自动探测并记忆生效签名。
+- 「接口自检」按钮：输出 `ksu` 对象字段、生效签名与 CLI 路径。
+
+### 修复
+
+- 页面版本徽章固定为旧值、状态区长期显示「—」的问题。
+- `post-fs-data.sh` 在部分设备上丢失执行位导致开机不生效。
+
+## [1.0.2] - 2026-11-29
+
+### 新增
+
+- 双写 HMA 应用私有配置与 hook 系统配置（`/data/misc/systemkeys/hide_my_applist_*/config.json`）。
+- `publish` / `sync-hook` 命令：手动把应用配置同步到 hook 配置。
+- `status` 分别显示应用配置与 hook 配置的作用域条数。
+
+### 修复
+
+- 仅改应用配置时，重启后 hook 仍按旧配置过滤、图标不恢复的问题。
+
+## [1.0.1] - 2026-11-29
+
+### 新增
+
+- `MODE=incremental` 默认模式：只处理基线之后新装的应用。
+- 系统应用过滤（`pm list packages -s`）与 15 项内置保护名单（桌面、SystemUI、设置、权限控制器、KSU/Apatch/Magisk、LSPosed 管理器、HMA 自身）。
+- `once --full` 显式全量、`baseline reset` 重建基线、`protect [list|add|del]` 管理保护名单。
+
+### 修复
+
+- 全量套用把桌面与系统 UI 卷入作用域，导致启动器隐藏大量应用图标的事故。
+
+### 移除
+
+- 默认全量套用行为（改为显式触发）。
+
+## [1.0.0] - 2026-11-29
+
+### 新增
+
+- KernelSU 模块化：`module.prop`、`customize.sh`、`service.sh`、`post-fs-data.sh`、`uninstall.sh`、`action.sh`。
+- `hma-autoapply` CLI 与守护进程：`status [--json]`、`start/stop/restart`、`once`、`templates`、`set/get`、`apply/unapply`、`use-template`、`log`。
+- WebUI 设置面板：模板下拉、轮询间隔、开关、通知、跳过名单、日志与守护控制。
+- `tools/build_zip.py` 打包脚本，产出 KSU 可直接刷入的 zip。
+
+## [0.9.0] - 2026-11-29
+
+### 新增
+
+- 早期 `service.d` 单文件原型（`legacy/90_hma_autoapply.sh`）：轮询 `pm list packages` 差集并写入 HMA 作用域。

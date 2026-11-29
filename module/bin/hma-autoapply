@@ -1,0 +1,413 @@
+#!/system/bin/sh
+# ============================================================
+# hma-autoapply 1.0.5
+# 新装应用自动套用 Hide My Applist 模板（KernelSU 模块）
+# ------------------------------------------------------------
+# 1.0.5：版本与文档整理，功能同 1.0.4（状态快照、双写配置、增量模式）。
+# 1.0.1 起的安全策略：
+#   - 默认 MODE=incremental：只处理「基线之后新装」的应用，
+#     装机那一刻已有的应用一律跳过，避免把启动器/系统组件卷进去；
+#   - 系统应用（pm list packages -s）自动跳过；
+#   - 内置保护名单：桌面、SystemUI、设置、权限控制器、KSU/Apatch/Magisk、
+#     LSPosed 管理器、HMA 自身，这些包永不写入作用域；
+#   - 需要一次性全量时才执行 `once --full` 或 MODE=full。
+# ------------------------------------------------------------
+# 用法：
+#   hma-autoapply status [--json] | start | stop | restart
+#   hma-autoapply once [--full]
+#   hma-autoapply templates [--json]
+#   hma-autoapply set <template|interval|enable|notify|skip|mode> <value>
+#   hma-autoapply apply <pkg...> | unapply <pkg...>
+#   hma-autoapply use-template <名> | baseline [reset] | protect [list|add|del]
+#   hma-autoapply log [n] | version
+# ============================================================
+VERSION="1.0.5"
+DATA="/data/adb/hma_autoapply"
+CONF="$DATA/config.sh"
+LOGF="$DATA/log.txt"
+PIDF="$DATA/pid"
+CFG_REAL="/data/user/0/com.tsng.hidemyapplist/files/config.json"
+CFG_ALT="/proc/1/root/data/user/0/com.tsng.hidemyapplist/files/config.json"
+DEFAULT_TPL="yh黑名单"
+PROTECT_DEFAULT="com.miui.home com.android.launcher3 com.google.android.apps.nexuslauncher com.android.systemui com.android.settings com.android.shell com.android.permissioncontroller com.google.android.permissioncontroller com.miui.securitycenter me.weishu.kernelsu com.sukisu.ultra org.lsposed.manager com.tsng.hidemyapplist me.bmax.apatch com.topjohnwu.magisk"
+
+mkdir -p "$DATA" 2>/dev/null
+[ -f "$CONF" ] || cat > "$CONF" <<EOC
+# hma-autoapply 配置（保存后 8 秒内自动生效）
+ENABLE=1
+TEMPLATE="$DEFAULT_TPL"
+INTERVAL=8
+NOTIFY=0
+MODE=incremental
+SKIP_PKGS=""
+PROTECT_PKGS="$PROTECT_DEFAULT"
+EOC
+
+. "$CONF" 2>/dev/null
+[ -n "$ENABLE" ] || ENABLE=1
+[ -n "$TEMPLATE" ] || TEMPLATE="$DEFAULT_TPL"
+[ -n "$INTERVAL" ] || INTERVAL=8
+[ -n "$NOTIFY" ] || NOTIFY=0
+[ -n "$MODE" ] || MODE="incremental"
+[ -n "$SKIP_PKGS" ] || SKIP_PKGS=""
+[ -n "$PROTECT_PKGS" ] || PROTECT_PKGS="$PROTECT_DEFAULT"
+
+save_conf() {
+    cat > "$CONF" <<EOC
+# hma-autoapply 配置（保存后 8 秒内自动生效）
+ENABLE=$ENABLE
+TEMPLATE="$TEMPLATE"
+INTERVAL=$INTERVAL
+NOTIFY=$NOTIFY
+MODE=$MODE
+SKIP_PKGS="$SKIP_PKGS"
+PROTECT_PKGS="$PROTECT_PKGS"
+EOC
+}
+
+log() { echo "$(date '+%F %T') $*" >> "$LOGF" 2>/dev/null; }
+
+resolve_cfg() {
+    if [ -n "$CFG_FILE" ]; then
+        CFG="$CFG_FILE"
+    elif [ -f "$CFG_REAL" ]; then
+        CFG="$CFG_REAL"
+    else
+        CFG="$CFG_ALT"
+    fi
+}
+
+scope_keys() { sed 's/.*"scope":{//' "$1" 2>/dev/null | tr ',' '\n' | grep -o '^"[^"]*":{' | sed 's/^"//; s/":{$//'; }
+
+templates_list() { grep -o '"[^"]*":{"isWhitelist"' "$1" 2>/dev/null | sed 's/":{"isWhitelist"//; s/^"//'; }
+
+applist_count() {
+    sed "s/.*\"$TEMPLATE\":{//" "$1" 2>/dev/null \
+        | sed 's/,"scope".*//' \
+        | sed 's/.*"appList":\[//; s/\].*//' \
+        | tr ',' '\n' | grep -c '^"'
+}
+
+pkg_scoped() { grep -qF "\"$1\":{" "$2" 2>/dev/null; }
+
+# HMA 给 hook 用的系统配置（目标应用进程实际读取这份）
+hook_cfgs() { ls /data/misc/systemkeys/hide_my_applist_*/config.json 2>/dev/null; }
+
+publish_sys() {
+    hcs=$(hook_cfgs)
+    [ -n "$hcs" ] || return 0
+    for hf in $hcs; do
+        [ "$hf" = "$CFG" ] && continue
+        cat "$CFG" > "$hf" 2>/dev/null || continue
+        chown system:system "$hf" 2>/dev/null
+        chmod 600 "$hf" 2>/dev/null
+        log "publish: $hf"
+    done
+    return 0
+}
+is_system_pkg() { grep -qx "$1" "$DATA/system.txt" 2>/dev/null; }
+is_protected() { case " $PROTECT_PKGS " in *" $1 "*) return 0 ;; esac; return 1; }
+is_skipped() { case " $SKIP_PKGS " in *" $1 "*) return 0 ;; esac; return 1; }
+
+is_running() { [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; }
+
+notify() {
+    [ "$NOTIFY" = "1" ] || return 0
+    cmd notification post -t "HMA 自动套用" -S bigtext hmaauto "$*" >/dev/null 2>&1
+    return 0
+}
+
+add_entry() {
+    ap="$1"
+    [ -n "$ap" ] || return 1
+    pkg_scoped "$ap" "$CFG" && return 0
+    sed "s|\"scope\":{|\"scope\":{\"$ap\":{\"applyTemplates\":[\"$TEMPLATE\"],\"useWhitelist\":false,\"aggressiveFilter\":false,\"excludeSystemApps\":true,\"extraAppList\":[]},|" "$CFG" > "$DATA/.tmp.json" 2>/dev/null
+    [ -s "$DATA/.tmp.json" ] || { log "write fail: $ap"; return 1; }
+    cat "$DATA/.tmp.json" > "$CFG"
+    chown u0_a353:u0_a353 "$CFG" 2>/dev/null
+    chmod 600 "$CFG" 2>/dev/null
+    publish_sys
+    log "add: $ap -> $TEMPLATE"
+    return 0
+}
+
+del_entry() {
+    dp="$1"
+    sed "s|\"$dp\":{[^}]*},||; s|,\"$dp\":{[^}]*}||; s|\"$dp\":{[^}]*},||" "$CFG" > "$DATA/.tmp.json" 2>/dev/null
+    [ -s "$DATA/.tmp.json" ] || return 1
+    cat "$DATA/.tmp.json" > "$CFG"
+    chown u0_a353:u0_a353 "$CFG" 2>/dev/null
+    chmod 600 "$CFG" 2>/dev/null
+    publish_sys
+    log "del: $dp"
+    return 0
+}
+
+installed_list() { pm list packages 2>/dev/null | sed 's/^package://' | sort -u; }
+system_list() { pm list packages -s 2>/dev/null | sed 's/^package://' | sort -u; }
+
+sync_once() {
+    run_mode="$1"
+    resolve_cfg
+    if [ ! -f "$CFG" ]; then
+        log "HMA 配置缺失: $CFG"
+        echo "HMA 配置尚未就绪: $CFG"
+        return 1
+    fi
+    installed_list > "$DATA/installed.txt"
+    system_list > "$DATA/system.txt"
+    scope_keys "$CFG" | sort -u > "$DATA/in_scope.txt"
+
+    if [ ! -s "$DATA/known.txt" ]; then
+        installed_list > "$DATA/known.txt"
+        log "baseline init: $(wc -l < "$DATA/known.txt")"
+    fi
+
+    if [ "$run_mode" = "--full" ] || [ "$MODE" = "full" ]; then
+        comm -23 "$DATA/installed.txt" "$DATA/in_scope.txt" > "$DATA/.cand.raw" 2>/dev/null
+        log "sync mode=full"
+    else
+        comm -23 "$DATA/installed.txt" "$DATA/known.txt" > "$DATA/.new.raw" 2>/dev/null
+        comm -23 "$DATA/.new.raw" "$DATA/in_scope.txt" > "$DATA/.cand.raw" 2>/dev/null
+    fi
+
+    : > "$DATA/missing.txt"
+    cnt=0; skip_sys=0; skip_prot=0; skip_usr=0
+    while read -r p; do
+        [ -n "$p" ] || continue
+        if is_protected "$p"; then skip_prot=$((skip_prot + 1)); continue; fi
+        if is_system_pkg "$p"; then skip_sys=$((skip_sys + 1)); continue; fi
+        if is_skipped "$p"; then skip_usr=$((skip_usr + 1)); continue; fi
+        printf '%s\n' "$p" >> "$DATA/missing.txt"
+        if add_entry "$p"; then cnt=$((cnt + 1)); fi
+    done < "$DATA/.cand.raw"
+
+    installed_list > "$DATA/known.txt"
+    total=$(wc -l < "$DATA/installed.txt" 2>/dev/null)
+    if [ "$cnt" -gt 0 ]; then
+        log "sync +$cnt template=$TEMPLATE mode=$MODE skip(sys=$skip_sys prot=$skip_prot usr=$skip_usr)"
+        notify "$cnt 个新应用已套用「$TEMPLATE」"
+        echo "本次新套用 $cnt 个 | 跳过：系统 $skip_sys / 保护 $skip_prot / 名单 $skip_usr | 已装 $total"
+    else
+        echo "保持最新 | 跳过：系统 $skip_sys / 保护 $skip_prot / 名单 $skip_usr | 已装 $total"
+    fi
+    write_status_js
+    return 0
+}
+
+do_daemon() {
+    echo $$ > "$PIDF"
+    log "daemon start pid=$$ version=$VERSION mode=$MODE"
+    trap 'log "daemon exit pid=$$"; rm -f "$PIDF"; exit 0' INT TERM HUP
+    while : ; do
+        . "$CONF" 2>/dev/null
+        [ -n "$INTERVAL" ] || INTERVAL=8
+        [ -n "$MODE" ] || MODE=incremental
+        [ "$ENABLE" = "1" ] && sync_once >/dev/null 2>&1
+        sleep "$INTERVAL"
+    done
+}
+
+do_start() {
+    if is_running; then
+        echo "守护进程已在运行 pid=$(cat "$PIDF")"
+        return 0
+    fi
+    rm -f "$PIDF"
+    setsid "$0" daemon >/dev/null 2>&1 &
+    sleep 1
+    if is_running; then
+        echo "守护进程已启动 pid=$(cat "$PIDF")"
+    else
+        echo "启动动作已发出，运行日志: $LOGF"
+    fi
+    write_status_js
+    return 0
+}
+
+do_stop() {
+    if [ -f "$PIDF" ]; then
+        p=$(cat "$PIDF" 2>/dev/null)
+        kill "$p" 2>/dev/null
+        sleep 1
+        kill -9 "$p" 2>/dev/null
+        log "stop pid=$p"
+    fi
+    pkill -f "hma-autoapply daemon" 2>/dev/null
+    rm -f "$PIDF"
+    write_status_js
+    echo "守护进程已停止"
+    return 0
+}
+
+do_status_json() {
+    echo "-----"
+    status_json
+    echo
+}
+
+# 输出单行 JSON（WebUI 静态回退也用它）
+status_json() {
+    resolve_cfg
+    rs="false"; pd="0"
+    if is_running; then rs="true"; pd=$(cat "$PIDF" 2>/dev/null); fi
+    inst=$(installed_list | wc -l)
+    scoped=$(scope_keys "$CFG" | wc -l)
+    base=$( [ -f "$DATA/known.txt" ] && wc -l < "$DATA/known.txt" || echo 0 )
+    tj=""
+    for t in $(templates_list "$CFG"); do tj="$tj\"$t\","; done
+    tj=$(printf '%s' "$tj" | sed 's/,$//')
+    printf '{"version":"%s","running":%s,"pid":%s,"enable":%s,"mode":"%s","template":"%s","interval":%s,"notify":%s,"skip":"%s","installed":%s,"scoped":%s,"applist":%s,"baseline":%s,"protect":"%s","templates":[%s]}' \
+        "$VERSION" "$rs" "$pd" "$ENABLE" "$MODE" "$TEMPLATE" "$INTERVAL" "$NOTIFY" "$SKIP_PKGS" "$inst" "$scoped" "$(applist_count "$CFG")" "$base" "$PROTECT_PKGS" "$tj"
+}
+
+# 给 WebView 用的静态快照：webroot/status.js -> window.HMA_STATUS
+write_status_js() {
+    sj="/data/adb/modules/hma_autoapply/webroot/status.js"
+    [ -d "$(dirname "$sj")" ] || return 0
+    printf 'window.HMA_STATUS=%s;\n' "$(status_json)" > "$sj" 2>/dev/null && chmod 644 "$sj" 2>/dev/null
+    return 0
+}
+
+do_status() {
+    resolve_cfg
+    if is_running; then st="运行中 pid=$(cat "$PIDF")"; else st="已停止"; fi
+    echo "模块版本: $VERSION"
+    echo "守护状态: $st"
+    echo "开关    : ENABLE=$ENABLE"
+    echo "工作模式: $MODE$([ "$MODE" = "incremental" ] && echo '（只处理基线之后新装的应用）' || echo '（全量套用已装应用）')"
+    echo "当前模板: $TEMPLATE（模板隐藏条目 $(applist_count "$CFG") 个）"
+    echo "轮询间隔: ${INTERVAL}s"
+    echo "通知提示: NOTIFY=$NOTIFY"
+    echo "跳过名单: ${SKIP_PKGS:-（空）}"
+    echo "保护名单: $(echo $PROTECT_PKGS | wc -w) 个（桌面/SystemUI/设置/KSU/LSPosed/HMA 等）"
+    echo "HMA 配置: $CFG"
+    for hf in $(hook_cfgs); do
+        echo "Hook 配置: $hf（$(scope_keys "$hf" | wc -l) 条）"
+    done
+    echo "已安装  : $(installed_list | wc -l) 个包"
+    echo "覆盖条目: $(scope_keys "$CFG" | wc -l) 条"
+    echo "基线包数: $( [ -f "$DATA/known.txt" ] && wc -l < "$DATA/known.txt" || echo 0 )"
+    echo "最近日志:"
+    tail -n 5 "$LOGF" 2>/dev/null | sed 's/^/  /'
+}
+
+do_use_template() {
+    new="$1"
+    [ -n "$new" ] || { echo "用法: use-template <模板名>"; return 1; }
+    resolve_cfg
+    old="$TEMPLATE"
+    sed "s|\"applyTemplates\":\[\"[^\"]*\"\]|\"applyTemplates\":[\"$new\"]|g" "$CFG" > "$DATA/.tmp.json" 2>/dev/null
+    if [ -s "$DATA/.tmp.json" ]; then
+        cat "$DATA/.tmp.json" > "$CFG"
+        chown u0_a353:u0_a353 "$CFG" 2>/dev/null
+        chmod 600 "$CFG" 2>/dev/null
+    fi
+    TEMPLATE="$new"
+    save_conf
+    publish_sys
+    log "template: $old -> $new"
+    echo "模板已切换: $old -> $new，作用域条目同步改写"
+}
+
+case "$1" in
+    status)
+        if [ "$2" = "--json" ]; then do_status_json; else do_status; fi
+        ;;
+    start) do_start ;;
+    stop) do_stop ;;
+    restart) do_stop; sleep 1; do_start ;;
+    daemon) do_daemon ;;
+    once | sync) sync_once "$2" ;;
+    apply)
+        shift
+        resolve_cfg
+        for p in "$@"; do
+            if [ "$p" = "--force" ]; then continue; fi
+            if add_entry "$p"; then echo "已套用: $p"; else echo "套用动作完成: $p"; fi
+        done
+        ;;
+    unapply)
+        shift
+        resolve_cfg
+        for p in "$@"; do del_entry "$p" && echo "已移除: $p"; done
+        ;;
+    templates)
+        resolve_cfg
+        if [ "$2" = "--json" ]; then
+            out=""
+            for t in $(templates_list "$CFG"); do out="$out\"$t\","; done
+            out=$(printf '%s' "$out" | sed 's/,$//')
+            printf '[%s]\n' "$out"
+        else
+            templates_list "$CFG"
+        fi
+        ;;
+    baseline)
+        if [ "$2" = "reset" ]; then
+            installed_list > "$DATA/known.txt"
+            log "baseline reset: $(wc -l < "$DATA/known.txt")"
+            echo "基线已重建：$(wc -l < "$DATA/known.txt") 个包（现有应用全部视为老应用）"
+        else
+            if [ -f "$DATA/known.txt" ]; then
+                echo "基线包数: $(wc -l < "$DATA/known.txt")"
+            else
+                echo "基线包数: 0（守护首次运行时会自动建立）"
+            fi
+        fi
+        ;;
+    protect)
+        case "$2" in
+            add) PROTECT_PKGS="$PROTECT_PKGS $3"; save_conf; echo "保护名单已追加: $3" ;;
+            del) PROTECT_PKGS=$(echo " $PROTECT_PKGS " | sed "s| $3 | |g" | sed 's/^ *//; s/ *$//'); save_conf; echo "保护名单已移除: $3" ;;
+            *) for p in $PROTECT_PKGS; do echo "$p"; done ;;
+        esac
+        ;;
+    set)
+        key="$2"; val="$3"
+        case "$key" in
+            template) do_use_template "$val" ;;
+            interval) INTERVAL="$val"; save_conf; echo "INTERVAL=$val 已保存" ;;
+            enable) ENABLE="$val"; save_conf; echo "ENABLE=$val 已保存" ;;
+            notify) NOTIFY="$val"; save_conf; echo "NOTIFY=$val 已保存" ;;
+            skip) SKIP_PKGS="$val"; save_conf; echo "SKIP_PKGS=$val 已保存" ;;
+            mode) MODE="$val"; save_conf; echo "MODE=$val 已保存" ;;
+            *) echo "可设置项: template|interval|enable|notify|skip|mode" ;;
+        esac
+        ;;
+    get)
+        case "$2" in
+            template) echo "$TEMPLATE" ;;
+            interval) echo "$INTERVAL" ;;
+            enable) echo "$ENABLE" ;;
+            notify) echo "$NOTIFY" ;;
+            skip) echo "$SKIP_PKGS" ;;
+            mode) echo "$MODE" ;;
+            *) echo "$TEMPLATE" ;;
+        esac
+        ;;
+    config)
+        echo "ENABLE=$ENABLE"
+        echo "TEMPLATE=$TEMPLATE"
+        echo "INTERVAL=$INTERVAL"
+        echo "NOTIFY=$NOTIFY"
+        echo "MODE=$MODE"
+        echo "SKIP_PKGS=$SKIP_PKGS"
+        echo "PROTECT_PKGS=$PROTECT_PKGS"
+        ;;
+    log)
+        n="${2:-40}"
+        tail -n "$n" "$LOGF" 2>/dev/null
+        ;;
+    use-template) do_use_template "$2" ;;
+    publish | sync-hook) resolve_cfg; publish_sys; echo "应用配置已同步到 hook 配置" ;;
+    version) echo "$VERSION" ;;
+    *)
+        echo "hma-autoapply $VERSION"
+        echo "status [--json] | start | stop | restart | once [--full]"
+        echo "templates [--json] | baseline [reset] | protect [list|add|del]"
+        echo "set <template|interval|enable|notify|skip|mode> <v> | get <key> | config"
+        echo "apply <pkg...> | unapply <pkg...> | use-template <名> | log [n]"
+        ;;
+esac
+exit 0

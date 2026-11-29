@@ -1,0 +1,24 @@
+# 构建与运行产物
+__pycache__/
+*.pyc
+*.pyo
+dist/*.tmp
+dist/*.partial
+
+# 现场数据（体积大或含个人环境信息，不入库）
+*.db
+*.sqlite
+*.sqlite3
+hma_status*.json
+launcher_*.db
+
+# 编辑器与系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+
+# 本地环境
+.venv/
+venv/

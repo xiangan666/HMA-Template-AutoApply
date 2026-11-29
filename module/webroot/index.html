@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>HMA 模板自动套用</title>
+<style>
+  :root{
+    --bg:#0e1014; --card:#171a21; --card2:#1e222b; --line:#262b36;
+    --txt:#e8ebf2; --dim:#8b94a7; --accent:#7c5cff; --ok:#3ddc97; --err:#ff5d73;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;padding:18px 14px 90px;background:radial-gradient(120% 60% at 50% 0%,#1a1b2e 0%,var(--bg) 55%);color:var(--txt);
+       font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Noto Sans CJK SC",sans-serif}
+  h1{font-size:20px;margin:0 0 2px;letter-spacing:.5px}
+  .sub{color:var(--dim);font-size:12.5px}
+  .badge{display:inline-block;padding:2px 8px;border-radius:99px;background:#2a2350;color:#c3b6ff;font-size:11.5px;margin-left:8px;vertical-align:2px}
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 10px;text-align:center}
+  .stat b{display:block;font-size:19px;font-weight:650;line-height:1.3}
+  .stat span{color:var(--dim);font-size:11.5px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;margin-bottom:12px}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0}
+  .row+.row{border-top:1px dashed var(--line)}
+  .row label{color:var(--dim);font-size:13.5px;flex:0 0 auto}
+  select,input,textarea{background:var(--card2);color:var(--txt);border:1px solid var(--line);border-radius:11px;
+        padding:9px 11px;font-size:14px;font-family:inherit;outline:none;min-width:0}
+  select,input{max-width:58%}
+  textarea{width:100%;min-height:70px;resize:vertical;margin-top:8px}
+  .sw{position:relative;width:46px;height:26px;flex:0 0 auto}
+  .sw input{position:absolute;opacity:0;width:0;height:0}
+  .sw i{position:absolute;inset:0;background:#2c3240;border-radius:99px;transition:.2s}
+  .sw i:before{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;background:#9aa3b5;border-radius:50%;transition:.2s}
+  .sw input:checked+i{background:rgba(124,92,255,.35)}
+  .sw input:checked+i:before{transform:translateX(20px);background:var(--accent)}
+  .btns{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px}
+  button{border:0;border-radius:13px;padding:13px 10px;font-size:14.5px;font-weight:600;font-family:inherit;color:#fff;background:var(--card2);
+         border:1px solid var(--line);transition:.15s}
+  button:active{transform:scale(.98)}
+  button.primary{background:linear-gradient(135deg,#7c5cff,#a07bff);border-color:transparent}
+  button.ghost{background:transparent}
+  button.wide{grid-column:1/-1}
+  pre{background:#0b0d11;border:1px solid var(--line);border-radius:13px;padding:12px;margin:0;font-size:11.8px;line-height:1.5;
+      color:#9fb0c9;white-space:pre-wrap;word-break:break-all;max-height:260px;overflow:auto}
+  #probe{margin-top:8px;display:none;color:#8fb4ff}
+  .hint{color:var(--dim);font-size:11.5px;margin-top:6px}
+  #toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);background:#242a36;border:1px solid var(--line);
+         color:var(--txt);padding:11px 18px;border-radius:99px;font-size:13.5px;opacity:0;transition:.25s;pointer-events:none;z-index:9}
+  #toast.on{opacity:1;transform:translate(-50%,0)}
+  .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:1px}
+  .on-dot{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+  .off-dot{background:var(--err);box-shadow:0 0 8px var(--err)}
+</style>
+</head>
+<body>
+
+<h1>HMA 模板自动套用 <span class="badge" id="ver">v1.0.5</span></h1>
+<div class="sub">新装应用自动写入 Hide My Applist 作用域 · 配置改动 8 秒内生效</div>
+
+<div class="grid">
+  <div class="stat"><b id="sState">—</b><span>守护状态</span></div>
+  <div class="stat"><b id="sScoped">—</b><span>作用域条目</span></div>
+  <div class="stat"><b id="sInst">—</b><span>已装应用</span></div>
+</div>
+
+<div class="card">
+  <div class="row">
+    <label>隐藏模板</label>
+    <select id="tpl"></select>
+  </div>
+  <div class="row">
+    <label>工作模式</label>
+    <select id="mode">
+      <option value="incremental">增量（只处理新装应用）</option>
+      <option value="full">全量（已装应用一并套用）</option>
+    </select>
+  </div>
+  <div class="row">
+    <label>轮询间隔（秒）</label>
+    <input id="interval" type="number" min="2" max="120" step="1" value="8">
+  </div>
+  <div class="row">
+    <label>开启自动套用</label>
+    <span class="sw"><input id="enable" type="checkbox"><i></i></span>
+  </div>
+  <div class="row">
+    <label>应用后发通知</label>
+    <span class="sw"><input id="notify" type="checkbox"><i></i></span>
+  </div>
+  <div class="row" style="display:block">
+    <label>跳过名单（每行一个包名）</label>
+    <textarea id="skip" placeholder="com.tencent.mm&#10;com.eg.android.AlipayGphone"></textarea>
+  </div>
+  <div class="btns">
+    <button class="primary wide" id="save">保存设置</button>
+    <button id="sync">立即同步</button>
+    <button id="full">一次性全量</button>
+    <button id="restart">重启守护</button>
+    <button id="start">启动守护</button>
+    <button id="stop">停止守护</button>
+    <button class="ghost" id="baseline">重建基线</button>
+    <button class="ghost" id="diagBtn">接口自检</button>
+    <button class="ghost wide" id="refresh">刷新状态与日志</button>
+  </div>
+  <div class="hint">模板条目 <b id="sApplist">—</b> · 基线 <b id="sBase">—</b> · 保护名单 <b id="sProt">—</b> 项 · 配置 <code>/data/adb/hma_autoapply/config.sh</code></div>
+</div>
+
+<div class="card">
+  <div class="row" style="border:0;padding-bottom:2px">
+    <label>运行日志</label>
+    <span class="sub" id="logTime"></span>
+  </div>
+  <pre id="log">加载中…</pre>
+  <pre id="probe"></pre>
+</div>
+
+<div id="toast"></div>
+
+<script src="status.js"></script>
+<script>
+var BIN = '/data/adb/modules/hma_autoapply/bin/hma-autoapply';
+var STATE = null;
+var STYLE = '';
+
+function $(id) { return document.getElementById(id); }
+
+function toast(msg) {
+  var t = $('toast');
+  t.textContent = msg;
+  t.className = 'on';
+  setTimeout(function () { t.className = ''; }, 2400);
+}
+
+function short(s) {
+  var v = String(s || '');
+  return v.length > 70 ? v.slice(0, 70) + '…' : v;
+}
+
+function bridgeReady() {
+  return (typeof ksu !== 'undefined') && ksu && (typeof ksu.exec === 'function');
+}
+
+function render(st) {
+  STATE = st;
+  $('ver').textContent = 'v' + st.version;
+  $('sState').innerHTML = '<span class="dot ' + (st.running ? 'on-dot' : 'off-dot') + '"></span>' +
+    (st.running ? '运行' : '停止');
+  $('sScoped').textContent = st.scoped;
+  $('sInst').textContent = st.installed;
+  $('sApplist').textContent = st.applist;
+  $('sBase').textContent = st.baseline;
+  $('sProt').textContent = String(st.protect || '').split(' ').filter(Boolean).length;
+  $('interval').value = st.interval;
+  $('enable').checked = String(st.enable) === '1';
+  $('notify').checked = String(st.notify) === '1';
+  $('mode').value = (st.mode === 'full') ? 'full' : 'incremental';
+  $('skip').value = String(st.skip || '').split(/\s+/).filter(Boolean).join('\n');
+
+  var sel = $('tpl');
+  sel.innerHTML = '';
+  var list = st.templates || [];
+  for (var k = 0; k < list.length; k++) {
+    var o = document.createElement('option');
+    o.value = list[k];
+    o.textContent = list[k] + (list[k] === st.template ? '（当前）' : '');
+    sel.appendChild(o);
+  }
+  if (list.indexOf(st.template) < 0) {
+    var o2 = document.createElement('option');
+    o2.value = st.template;
+    o2.textContent = st.template;
+    sel.appendChild(o2);
+  }
+  sel.value = st.template;
+}
+
+function runOnce(style, cmd, cb) {
+  var finished = false;
+  function done(c, o, e) {
+    if (finished) { return; }
+    finished = true;
+    cb((c === undefined || c === null) ? 0 : c, o || '', e || '');
+  }
+  setTimeout(function () { done(-2, '', 'timeout'); }, 3000);
+  try {
+    var ret;
+    if (style === 'A') {
+      ret = ksu.exec(cmd, '{"cwd":"/"}', function (e, o, s) { done(e, o, s); });
+    } else if (style === 'B') {
+      ret = ksu.exec(cmd, { cwd: '/' }, function (e, o, s) { done(e, o, s); });
+    } else if (style === 'C') {
+      ret = ksu.exec(cmd, function (e, o, s) { done(e, o, s); });
+    } else if (style === 'E') {
+      ret = ksu.spawn('/system/bin/sh', ['-c', cmd], '{}', function (e, o, s) { done(e, o, s); });
+    } else {
+      ret = ksu.exec(cmd);
+    }
+    if (ret && typeof ret.then === 'function') {
+      ret.then(function (r) {
+        if (r && typeof r === 'object') {
+          done(r.errno || r.code || 0, r.stdout || r.out || '', r.stderr || r.err || '');
+        } else {
+          done(0, String(r === null || r === undefined ? '' : r), '');
+        }
+      })['catch'](function (x) { done(-3, '', String(x)); });
+    }
+  } catch (err) {
+    done(-4, '', String(err));
+  }
+}
+
+function sh(cmd) {
+  return new Promise(function (resolve) {
+    if (!bridgeReady()) {
+      resolve({ code: -9, out: '', err: 'ksu 桥接未注入' });
+      return;
+    }
+    var styles = STYLE ? [STYLE] : ['A', 'B', 'C', 'E', 'D'];
+    var i = 0;
+    function next() {
+      if (i >= styles.length) {
+        resolve({ code: -5, out: '', err: '全部调用方式失败' });
+        return;
+      }
+      var s = styles[i];
+      i = i + 1;
+      runOnce(s, cmd, function (c, o, e) {
+        if (c >= 0 || o.length > 0) {
+          STYLE = s;
+          resolve({ code: c, out: o, err: e });
+        } else {
+          next();
+        }
+      });
+    }
+    next();
+  });
+}
+
+function quoteCmd(s) {
+  var out = '';
+  var text = String(s);
+  for (var i = 0; i < text.length; i++) {
+    var ch = text.charAt(i);
+    if (ch === '"' || ch === '\\' || ch === '$') { out = out + '\\'; }
+    out = out + ch;
+  }
+  return '"' + out + '"';
+}
+
+function loadStatic() {
+  return new Promise(function (resolve) {
+    if (window.HMA_STATUS) { render(window.HMA_STATUS); resolve(true); return; }
+    var s = document.createElement('script');
+    s.src = 'status.js?t=' + Date.now();
+    s.onload = function () {
+      if (window.HMA_STATUS) { render(window.HMA_STATUS); resolve(true); }
+      else { resolve(false); }
+    };
+    s.onerror = function () { resolve(false); };
+    document.body.appendChild(s);
+  });
+}
+
+function diag() {
+  var keys = bridgeReady() ? Object.keys(ksu).join(',') : '未注入';
+  $('log').textContent =
+    '接口自检\n' +
+    '  ksu 字段: ' + keys + '\n' +
+    '  生效签名: ' + (STYLE || '待探测') + '\n' +
+    '  静态快照: ' + (window.HMA_STATUS ? ('已加载 v' + window.HMA_STATUS.version) : '未加载') + '\n' +
+    '  CLI 路径: ' + BIN;
+
+  var p = $('probe');
+  p.style.display = 'block';
+  p.textContent = '探测 exec/spawn 中…';
+  var lines = [];
+  function add(name, c, o, e) {
+    lines.push(name + ': code=' + c + ' | out=' + short(o) + ' | err=' + short(e));
+    p.textContent = lines.join('\n');
+  }
+  runOnce('A', 'id', function (c, o, e) { add('A exec(id,json)', c, o, e); });
+  runOnce('B', 'id', function (c, o, e) { add('B exec(id,obj)', c, o, e); });
+  runOnce('C', 'id', function (c, o, e) { add('C exec(id,cb)', c, o, e); });
+  runOnce('D', 'id', function (c, o, e) { add('D exec(id)', c, o, e); });
+  runOnce('E', 'id', function (c, o, e) { add('E spawn(sh -c id)', c, o, e); });
+}
+
+function loadStatus() {
+  return sh(BIN + ' status --json').then(function (r) {
+    var lines = (r.out || '').split('\n');
+    var json = '';
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].indexOf('{') === 0) { json = lines[i]; }
+    }
+    if (!json) {
+      return loadStatic().then(function (ok) {
+        if (!ok) { toast('读取状态失败：' + (r.err || ('code=' + r.code))); }
+      });
+    }
+    render(JSON.parse(json));
+  });
+}
+
+function loadLog() {
+  return sh(BIN + ' log 60').then(function (r) {
+    if (r.code >= 0 && (r.out || '').length) {
+      $('log').textContent = r.out.trim();
+    }
+    $('logTime').textContent = new Date().toLocaleTimeString();
+  });
+}
+
+function save() {
+  var tpl = $('tpl').value;
+  var iv = parseInt($('interval').value, 10) || 8;
+  var en = $('enable').checked ? 1 : 0;
+  var nt = $('notify').checked ? 1 : 0;
+  var sk = $('skip').value.split('\n').map(function (s) { return s.trim(); })
+    .filter(Boolean).join(' ');
+  var cmds = [];
+  if (STATE && tpl !== STATE.template) { cmds.push('set template ' + quoteCmd(tpl)); }
+  cmds.push('set interval ' + iv);
+  cmds.push('set mode ' + $('mode').value);
+  cmds.push('set enable ' + en);
+  cmds.push('set notify ' + nt);
+  cmds.push('set skip ' + quoteCmd(sk));
+  if (en === 1) { cmds.push('start'); } else { cmds.push('stop'); }
+  var i = 0;
+  function step() {
+    if (i >= cmds.length) {
+      toast('设置已保存');
+      setTimeout(function () { loadStatus().then(loadLog); }, 600);
+      return;
+    }
+    sh(BIN + ' ' + cmds[i]).then(function () { i = i + 1; step(); });
+  }
+  step();
+}
+
+$('save').onclick = save;
+$('sync').onclick = function () {
+  toast('正在同步…');
+  sh(BIN + ' once').then(function (r) {
+    toast((r.out || '').trim() || '完成');
+    setTimeout(function () { loadStatus().then(loadLog); }, 800);
+  });
+};
+$('full').onclick = function () {
+  toast('全量同步中…');
+  sh(BIN + ' once --full').then(function (r) {
+    toast((r.out || '').trim() || '完成');
+    setTimeout(function () { loadStatus().then(loadLog); }, 800);
+  });
+};
+$('start').onclick = function () {
+  sh(BIN + ' start').then(function (r) { toast((r.out || '').trim() || '已启动'); loadStatus(); });
+};
+$('stop').onclick = function () {
+  sh(BIN + ' stop').then(function (r) { toast((r.out || '').trim() || '已停止'); loadStatus(); });
+};
+$('restart').onclick = function () {
+  sh(BIN + ' restart').then(function () { toast('守护已重启'); loadStatus(); });
+};
+$('baseline').onclick = function () {
+  sh(BIN + ' baseline reset').then(function (r) { toast((r.out || '').trim() || '基线已重建'); loadStatus(); });
+};
+$('diagBtn').onclick = diag;
+$('refresh').onclick = function () { loadStatus().then(loadLog); toast('已刷新'); };
+
+loadStatic();
+setTimeout(function () { loadStatus(); }, 300);
+setInterval(function () { loadStatus(); }, 15000);
+</script>
+</body>
+</html>

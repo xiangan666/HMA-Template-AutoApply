@@ -1,0 +1,15 @@
+# 默认按文本处理，检出为 LF；Windows 上也不要把 CRLF 带进 Shell 脚本
+* text=auto eol=lf
+
+*.sh   text eol=lf
+*.prop text eol=lf
+*.py   text eol=lf
+*.md   text eol=lf
+*.html text eol=lf
+
+# 二进制产物
+*.zip binary
+*.db  binary
+*.png binary
+*.jpg binary
+*.webp binary

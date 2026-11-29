@@ -1,0 +1,67 @@
+name: verify
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: 校验与打包
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # v4.2.2，固定到完整提交 SHA（tag 可被移动，SHA 不会）
+      - name: 检出仓库
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: 环境信息
+        run: |
+          python3 -V
+          sh -c 'echo shell ok'
+          uname -a
+
+      - name: 核对交付产物摘要
+        run: cd dist && sha256sum -c SHA256SUMS
+
+      - name: 项目自检（版本、语法、文档、链接、敏感信息、产物）
+        run: python3 tools/verify.py
+
+      - name: 重新打包并核对内容
+        run: |
+          python3 tools/build_zip.py
+          python3 - <<'PY'
+          import pathlib, zipfile
+          ver = pathlib.Path("VERSION").read_text(encoding="utf-8").strip()
+          z = pathlib.Path("dist") / f"hma_autoapply_{ver}.zip"
+          with zipfile.ZipFile(z) as zf:
+              names = [n for n in zf.namelist() if not n.endswith("/")]
+              print(f"{z} 文件数={len(names)}")
+              for n in names:
+                  print("  " + n)
+              assert "module.prop" in names, "module.prop 不在 zip 根目录"
+              assert f"version=v{ver}" in zf.read("module.prop").decode("utf-8"), "版本不一致"
+          PY
+          # 重新打包的字节可能与交付机不同（zlib 实现差异），恢复已提交产物后再复核
+          git checkout -- dist
+          python3 tools/verify.py --quiet
+
+      - name: 输出产物摘要
+        run: |
+          sha256sum dist/*.zip | tee /tmp/artifact-sha256.txt
+          {
+            echo "### 交付产物"
+            echo '```'
+            cat /tmp/artifact-sha256.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

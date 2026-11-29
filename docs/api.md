@@ -1,0 +1,286 @@
+# 接口参考
+
+本模块对外只有两个接口面：命令行 `hma-autoapply` 与 WebUI（`module/webroot/index.html`）。两者共用同一份配置与状态输出，没有网络接口。
+
+- 命令入口：`/data/adb/ksu/bin/hma-autoapply`（指向 `/data/adb/modules/hma_autoapply/bin/hma-autoapply` 的符号链接）
+- 数据目录：`/data/adb/hma_autoapply`
+- 调用身份：root（`su -c`）
+
+## 1. 命令总览
+
+```
+hma-autoapply status [--json]
+hma-autoapply start | stop | restart | daemon
+hma-autoapply once [--full] | sync [--full]
+hma-autoapply templates [--json]
+hma-autoapply set <template|interval|enable|notify|skip|mode> <value>
+hma-autoapply get <template|interval|enable|notify|skip|mode>
+hma-autoapply config
+hma-autoapply apply <pkg...> | unapply <pkg...>
+hma-autoapply use-template <模板名>
+hma-autoapply protect [list|add <pkg>|del <pkg>]
+hma-autoapply baseline [reset]
+hma-autoapply publish | sync-hook
+hma-autoapply log [n]
+hma-autoapply version
+```
+
+无参数或未知子命令时打印用法摘要，退出码 0。
+
+### 1.1 status
+
+输出人类可读的状态块：
+
+```
+模块版本: 1.0.5
+守护状态: 运行中 pid=3501
+开关    : ENABLE=1
+工作模式: incremental（只处理基线之后新装的应用）
+当前模板: yh黑名单（模板隐藏条目 196 个）
+轮询间隔: 8s
+通知提示: NOTIFY=0
+跳过名单: （空）
+保护名单: 15 个（桌面/SystemUI/设置/KSU/LSPosed/HMA 等）
+HMA 配置: /data/user/0/com.tsng.hidemyapplist/files/config.json
+Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json（89 条）
+已安装  : 650 个包
+覆盖条目: 89 条
+基线包数: 650
+最近日志:
+  ...
+```
+
+`status --json` 先输出一行 `-----`，随后输出单行 JSON，与 `status.js` 内容一致。
+
+### 1.2 status --json 字段
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `version` | string | CLI 版本，如 `1.0.5` |
+| `running` | bool | 守护进程是否存活（`pid` 文件 + `kill -0` 双重判断） |
+| `pid` | number | 守护进程 pid，未运行为 `0` |
+| `enable` | number | `ENABLE` 配置值，`1` 开启 |
+| `mode` | string | `incremental` 或 `full` |
+| `template` | string | 当前模板名 |
+| `interval` | number | 轮询间隔（秒） |
+| `notify` | number | `NOTIFY` 配置值 |
+| `skip` | string | 跳过名单，空格分隔 |
+| `installed` | number | `pm list packages` 去重后的包数 |
+| `scoped` | number | HMA 应用配置中 `scope` 条目数 |
+| `applist` | number | 当前模板 `appList` 条目数 |
+| `baseline` | number | `known.txt` 行数 |
+| `protect` | string | 保护名单，空格分隔 |
+| `templates` | string[] | HMA 内模板名列表 |
+
+示例：
+
+```json
+{"version":"1.0.5","running":true,"pid":3501,"enable":1,"mode":"incremental","template":"yh黑名单","interval":8,"notify":0,"skip":"","installed":650,"scoped":89,"applist":196,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
+```
+
+字段值直接拼接自 Shell 变量，模板名或跳过名单中含 `"` 会破坏 JSON 合法性；模板名建议不含双引号与反斜杠。
+
+### 1.3 start / stop / restart
+
+| 命令 | 行为 | 输出 |
+| --- | --- | --- |
+| `start` | `setsid` 拉起 `daemon`，`sleep 1` 后确认 `pid` | `守护进程已启动 pid=N` / `守护进程已在运行 pid=N` / `启动动作已发出，运行日志: <path>` |
+| `stop` | 先 `TERM` 再 `KILL`，随后 `pkill -f "hma-autoapply daemon"` 兜底，删除 `pid` | `守护进程已停止` |
+| `restart` | `stop` → `sleep 1` → `start` | 两段输出依次出现 |
+
+`start`/`stop` 结束都会重写 `webroot/status.js`。
+
+### 1.4 once / sync
+
+`once` 与 `sync` 等价，前台执行一轮同步。
+
+- `once`：按 `MODE` 走增量或全量；
+- `once --full`：强制全量（候选 = 已安装 − 已在作用域）。
+
+输出两种形态：
+
+```
+本次新套用 3 个 | 跳过：系统 12 / 保护 8 / 名单 1 | 已装 650
+保持最新 | 跳过：系统 12 / 保护 8 / 名单 1 | 已装 650
+```
+
+配置不存在时输出 `HMA 配置尚未就绪: <path>` 并写入日志 `HMA 配置缺失: <path>`。
+
+### 1.5 templates
+
+```sh
+su -c "hma-autoapply templates"         # 每行一个模板名
+su -c "hma-autoapply templates --json"  # ["yh黑名单","工作资料"]
+```
+
+模板识别依赖配置中的 `"<名>":{"isWhitelist"` 结构。
+
+### 1.6 set / get / config
+
+| 键 | 取值 | 效果 |
+| --- | --- | --- |
+| `template` | 模板名 | 等价 `use-template`：改写全部 `applyTemplates` 并保存 |
+| `interval` | 2–120 | 下一轮生效（守护每轮重读配置），不做范围校验 |
+| `enable` | `0`/`1` | `0` 时守护空转，不再写配置 |
+| `notify` | `0`/`1` | 批量套用后发系统通知 |
+| `skip` | 空格分隔包名 | 永不自动套用 |
+| `mode` | `incremental`/`full` | `full` 时每轮都按全量处理，需谨慎 |
+
+```sh
+su -c 'hma-autoapply set template "yh黑名单"'
+su -c "hma-autoapply set interval 5"
+su -c "hma-autoapply get mode"
+su -c "hma-autoapply config"       # 打印全部键值（含 PROTECT_PKGS）
+```
+
+未知键返回 `可设置项: template|interval|enable|notify|skip|mode`。
+
+### 1.7 apply / unapply
+
+```sh
+su -c "hma-autoapply apply com.example.app com.example.two"
+su -c "hma-autoapply unapply com.example.app"
+```
+
+`apply` 直接写入，不做保护/系统/跳过名单过滤，用于人工补录；已存在时不重复插入，输出仍为 `已套用: <pkg>`。`--force` 参数被接受但无额外行为。`unapply` 用 `sed` 删除整条 `"<pkg>":{...},`，删除后立即发布到 hook 配置。
+
+### 1.8 use-template
+
+```sh
+su -c 'hma-autoapply use-template "工作资料"'
+```
+
+一次 `sed` 全局替换所有 `"applyTemplates":["旧"]`，随后保存 `TEMPLATE` 并发布 hook 配置，输出 `模板已切换: 旧 -> 新，作用域条目同步改写`。缺少参数时输出 `用法: use-template <模板名>`。
+
+### 1.9 protect
+
+```sh
+su -c "hma-autoapply protect"                  # 逐行列出
+su -c "hma-autoapply protect add com.foo.bar"  # 追加
+su -c "hma-autoapply protect del com.foo.bar"  # 移除
+```
+
+保护名单保存在 `config.sh` 的 `PROTECT_PKGS`，默认 15 项：
+
+```
+com.miui.home com.android.launcher3 com.google.android.apps.nexuslauncher
+com.android.systemui com.android.settings com.android.shell
+com.android.permissioncontroller com.google.android.permissioncontroller
+com.miui.securitycenter me.weishu.kernelsu com.sukisu.ultra
+org.lsposed.manager com.tsng.hidemyapplist me.bmax.apatch com.topjohnwu.magisk
+```
+
+### 1.10 baseline
+
+```sh
+su -c "hma-autoapply baseline"        # 基线包数: 650
+su -c "hma-autoapply baseline reset"  # 基线已重建：650 个包（现有应用全部视为老应用）
+```
+
+`reset` 把当前安装集写为基线，此后只有新装应用会被处理。
+
+### 1.11 publish / sync-hook
+
+```sh
+su -c "hma-autoapply publish"
+# 应用配置已同步到 hook 配置
+```
+
+用于 HMA 界面回写配置后手动补发布；正常情况下每轮 `add_entry` / `del_entry` 已自动发布。
+
+### 1.12 log / version
+
+```sh
+su -c "hma-autoapply log 80"   # 等价 tail -n 80 /data/adb/hma_autoapply/log.txt
+su -c "hma-autoapply version"  # 1.0.5
+```
+
+`log` 缺省 40 行。日志格式：`YYYY-MM-DD HH:MM:SS <动作> <细节>`，动作包括 `daemon start`、`daemon exit`、`baseline init`、`sync +N`、`add:`、`del:`、`publish:`、`template:`、`stop`。
+
+## 2. 配置文件 `config.sh`
+
+路径 `/data/adb/hma_autoapply/config.sh`，Shell 变量赋值格式，由 CLI 整体重写：
+
+```sh
+# hma-autoapply 配置（保存后 8 秒内自动生效）
+ENABLE=1
+TEMPLATE="yh黑名单"
+INTERVAL=8
+NOTIFY=0
+MODE=incremental
+SKIP_PKGS=""
+PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
+```
+
+读取方式为 `. "$CONF"`，因此文件内容等价于以 root 执行的 Shell 代码，只应由本模块写入。
+
+## 3. WebUI 接口
+
+页面不发起网络请求，只通过 KSU 注入对象调用 CLI。
+
+### 3.1 状态来源
+
+| 顺序 | 来源 | 说明 |
+| --- | --- | --- |
+| 1 | `<script src="status.js">` | 守护进程写出的 `window.HMA_STATUS`，打开即用 |
+| 2 | `status.js?t=<时间戳>` 动态注入 | 手动「刷新」时绕过缓存 |
+| 3 | `ksu.exec` / `ksu.spawn` 执行 `status --json` | 桥接可用时获取实时值，并叠加日志 |
+
+### 3.2 桥接调用签名
+
+页面依次尝试，成功即记忆：
+
+| 标记 | 调用 |
+| --- | --- |
+| A | `ksu.exec(cmd, opts, callback)` |
+| B | `ksu.exec(cmd, callback)` |
+| C | `ksu.exec(cmd, opts)` 返回 Promise |
+| D | `ksu.exec(cmd)` 返回字符串 |
+| E | `ksu.spawn('/system/bin/sh', ['-c', cmd], '{}', callback)` |
+
+全部失败时，页面顶部提示桥接不可用，状态区退回 `status.js` 内容，配置修改需改用 CLI。
+
+### 3.3 页面操作与对应命令
+
+| 控件 | 执行命令 |
+| --- | --- |
+| 保存模板 | `set template "<名>"` |
+| 保存间隔 | `set interval <秒>` |
+| 开关 / 通知 | `set enable <0|1>` / `set notify <0|1>` |
+| 保存跳过名单 | `set skip "<包名...>"` |
+| 立即同步 | `once` |
+| 全量同步 | `once --full` |
+| 启动 / 停止 / 重启 | `start` / `stop` / `restart` |
+| 刷新状态 | `status --json` |
+| 日志 | `log 60` |
+| 接口自检 | `id`（分别经 A–E 五种签名执行） |
+
+## 4. 退出码与错误处理
+
+当前实现所有分支最终 `exit 0`，命令是否生效以标准输出与 `log.txt` 为准。脚本内的失败路径：
+
+| 场景 | 表现 |
+| --- | --- |
+| HMA 配置不存在 | `HMA 配置尚未就绪: <path>`，日志 `HMA 配置缺失`，本轮不写任何条目 |
+| 写临时文件失败 | 日志 `write fail: <pkg>`，该包跳过，其余继续 |
+| hook 配置不可写 | 该份跳过并继续下一份，应用配置本身已写入 |
+| 守护进程未运行 | `status` 显示 `已停止`；`start` 重新拉起 |
+| 模板名不存在 | 写入仍会执行，但 HMA 侧无对应模板可用；用 `templates` 核对名称 |
+
+脚本不使用 `set -e`，单条 `sed`/`chown` 失败不会中断整轮同步。
+
+## 5. 环境变量
+
+| 变量 | 作用 |
+| --- | --- |
+| `CFG_FILE` | 覆盖 HMA 配置路径，仅用于调试与离线测试 |
+
+## 6. 文件与权限契约
+
+| 路径 | 属主 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| `/data/user/0/com.tsng.hidemyapplist/files/config.json` | `u0_a353:u0_a353` | `0600` | HMA 应用配置，inode 保持不变 |
+| `/data/misc/systemkeys/hide_my_applist_*/config.json` | `system:system` | `0600` | hook 配置，内容与应用配置一致 |
+| `/data/adb/hma_autoapply/config.sh` | `root:root` | 默认 | 模块配置 |
+| `/data/adb/hma_autoapply/log.txt` | `root:root` | 默认 | 运行日志 |
+| `/data/adb/modules/hma_autoapply/webroot/status.js` | `root:root` | `0644` | 状态快照，WebView 可读 |
