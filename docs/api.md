@@ -58,6 +58,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 | --- | --- | --- |
 | `version` | string | CLI 版本，如 `1.1.0` |
 | `shield` | number | 自动识别开关（1 / 0） |
+| `shield_deep` | number | 新装时是否追加 APK 结构与权限判定（1 / 0） |
 | `shield_prune` | number | 卸载后自动回收开关（1 / 0） |
 | `managed` | number | 托管清单条目数（模板中由本模块写入的包） |
 | `running` | bool | 守护进程是否存活（`pid` 文件 + `kill -0` 双重判断） |
@@ -78,7 +79,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 示例：
 
 ```json
-{"version":"1.2.0","running":true,"pid":3501,"enable":1,"mode":"incremental","template":"yh黑名单","interval":8,"notify":0,"shield":1,"shield_prune":1,"managed":16,"skip":"","installed":650,"scoped":89,"applist":196,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
+{"version":"1.2.1","running":true,"pid":3501,"enable":1,"mode":"incremental","template":"yh黑名单","interval":8,"notify":0,"shield":1,"shield_deep":0,"shield_prune":1,"managed":16,"skip":"","installed":650,"scoped":89,"applist":196,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
 ```
 
 字段值直接拼接自 Shell 变量，模板名或跳过名单中含 `"` 会破坏 JSON 合法性；模板名建议不含双引号与反斜杠。

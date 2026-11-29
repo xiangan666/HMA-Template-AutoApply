@@ -1,9 +1,10 @@
 #!/system/bin/sh
 # ============================================================
-# hma-autoapply 1.2.0
+# hma-autoapply 1.2.1
 # 新装应用自动套用 Hide My Applist 模板（KernelSU 模块）
 # ------------------------------------------------------------
 # 1.2.0：卸载应用后自动回收模板与作用域条目，并重做 WebUI 操作区。
+# 1.2.1：补齐 status 字段、把回收改为单次 awk，修复 WebUI 保存与清理卡顿。
 # 1.1.0：新增 root / LSPosed 应用识别，新装即写入当前模板黑名单。
 # 1.0.1 起的安全策略：
 #   - 默认 MODE=incremental：只处理「基线之后新装」的应用，
@@ -23,7 +24,7 @@
 #   hma-autoapply use-template <名> | baseline [reset] | protect [list|add|del]
 #   hma-autoapply log [n] | version
 # ============================================================
-VERSION="1.2.0"
+VERSION="1.2.1"
 # ------------------------------------------------------------
 # root / LSPosed 识别：命中项写入当前模板的 appList（黑名单），
 # 不写入 scope，也不对它们套用模板。
@@ -326,20 +327,17 @@ tpl_add_apps() {
 # 从当前模板 appList 删除包名：先定位目标模板对象，再按逗号重建数组，
 # 保证剩余元素之间的分隔符与空数组都仍是合法 JSON。
 tpl_del_apps() {
-    td_has=0
-    : > "$DATA/.shield.del"
-    for td_pkg in "$@"; do
-        [ -n "$td_pkg" ] || continue
-        tpl_applist_has "$td_pkg" || continue
-        printf '%s\n' "$td_pkg" >> "$DATA/.shield.del"
-        td_has=$((td_has + 1))
-    done
-    [ "$td_has" -gt 0 ] || return 0
+    [ "$#" -gt 0 ] || return 0
     [ -f "$CFG" ] || return 1
     if [ "$(wc -l < "$CFG" 2>/dev/null)" -gt 2 ]; then
         log 'shield: 配置不是单行 JSON，跳过模板删除'
         return 1
     fi
+    # 一次读出 appList 成员，再与参数求交集，避免逐个包名起进程
+    tpl_applist_raw | tr ',' '\n' | sed 's/^"//; s/"$//' | grep -v '^$' > "$DATA/.shield.applist"
+    printf '%s\n' "$@" | awk 'NR == FNR { has[$0] = 1; next } ($0 in has)' \
+        "$DATA/.shield.applist" - > "$DATA/.shield.del"
+    [ -s "$DATA/.shield.del" ] || return 0
     td_before=$(applist_count "$CFG")
     awk -v tpl="$TEMPLATE" -v delf="$DATA/.shield.del" '
         BEGIN { while ((getline d < delf) > 0) del[d] = 1 }
@@ -389,18 +387,27 @@ prune_pkgs() {
     seen_merge "$DATA/.prune.installed"
     : > "$DATA/.prune.tpl"
     : > "$DATA/.prune.scope"
-    while read -r pp_pkg; do
-        [ -n "$pp_pkg" ] || continue
-        grep -qxF "$pp_pkg" "$DATA/.prune.installed" && continue
-        if tpl_applist_has "$pp_pkg"; then
-            if in_managed "$pp_pkg" || seen_has "$pp_pkg"; then
-                printf '%s\n' "$pp_pkg" >> "$DATA/.prune.tpl"
-            fi
-        fi
-        if pkg_scoped "$pp_pkg" "$CFG" && in_scope_managed "$pp_pkg"; then
-            printf '%s\n' "$pp_pkg" >> "$DATA/.prune.scope"
-        fi
-    done < "$pp_file"
+    # 一次性把名单读进 awk，避免对 200 多个候选逐个起 grep/sed
+    tpl_applist_raw | tr ',' '\n' | sed 's/^"//; s/"$//' | grep -v '^$' > "$DATA/.prune.applist"
+    scope_keys "$CFG" > "$DATA/.prune.scopekeys" 2>/dev/null || :
+    awk -v instf="$DATA/.prune.installed" -v seenf="$DATA/seen.txt" \
+        -v manf="$DATA/managed.txt" -v mansf="$DATA/managed.scope.txt" \
+        -v appf="$DATA/.prune.applist" -v scopef="$DATA/.prune.scopekeys" \
+        -v tplout="$DATA/.prune.tpl" -v scopeout="$DATA/.prune.scope" '
+        BEGIN {
+            while ((getline l < instf) > 0) inst[l] = 1
+            while ((getline l < seenf) > 0) seen[l] = 1
+            while ((getline l < manf) > 0) man[l] = 1
+            while ((getline l < mansf) > 0) manscope[l] = 1
+            while ((getline l < appf) > 0) inapp[l] = 1
+            while ((getline l < scopef) > 0) insc[l] = 1
+        }
+        {
+            p = $0
+            if (p == "" || (p in inst)) next
+            if ((p in inapp) && ((p in man) || (p in seen))) print p > tplout
+            if ((p in insc) && (p in manscope)) print p > scopeout
+        }' "$pp_file"
     pp_t=0; pp_s=0
     if [ -s "$DATA/.prune.tpl" ]; then
         tpl_del_apps $(tr '\n' ' ' < "$DATA/.prune.tpl") && pp_t=$(wc -l < "$DATA/.prune.tpl")
@@ -686,8 +693,8 @@ status_json() {
     tj=""
     for t in $(templates_list "$CFG"); do tj="$tj\"$t\","; done
     tj=$(printf '%s' "$tj" | sed 's/,$//')
-    printf '{"version":"%s","running":%s,"pid":%s,"enable":%s,"mode":"%s","template":"%s","interval":%s,"notify":%s,"shield":%s,"shield_prune":%s,"managed":%s,"skip":"%s","installed":%s,"scoped":%s,"applist":%s,"baseline":%s,"protect":"%s","templates":[%s]}' \
-        "$VERSION" "$rs" "$pd" "$ENABLE" "$MODE" "$TEMPLATE" "$INTERVAL" "$NOTIFY" "$SHIELD" "$SHIELD_PRUNE" \
+    printf '{"version":"%s","running":%s,"pid":%s,"enable":%s,"mode":"%s","template":"%s","interval":%s,"notify":%s,"shield":%s,"shield_deep":%s,"shield_prune":%s,"managed":%s,"skip":"%s","installed":%s,"scoped":%s,"applist":%s,"baseline":%s,"protect":"%s","templates":[%s]}' \
+        "$VERSION" "$rs" "$pd" "$ENABLE" "$MODE" "$TEMPLATE" "$INTERVAL" "$NOTIFY" "$SHIELD" "$SHIELD_DEEP" "$SHIELD_PRUNE" \
         "$( [ -f "$DATA/managed.txt" ] && wc -l < "$DATA/managed.txt" || echo 0 )" \
         "$SKIP_PKGS" "$inst" "$scoped" "$(applist_count "$CFG")" "$base" "$PROTECT_PKGS" "$tj"
 }

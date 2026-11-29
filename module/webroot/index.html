@@ -89,7 +89,7 @@
     <h1>HMA 模板自动套用</h1>
     <p class="sub">新装自动写入 · 卸载自动回收 · 8 秒内生效</p>
   </div>
-  <span class="badge" id="ver">v1.2.0</span>
+  <span class="badge" id="ver">v1.2.1</span>
 </div>
 
 <section class="status">
@@ -406,6 +406,7 @@ var shieldArgs = function (sub) {
 };
 async function runButton(button, args, timeout) {
   button.disabled = true;
+  toast('正在执行…');
   try {
     var out = (await cli(args, timeout)).trim();
     var lines = out.split(/\r?\n/).filter(Boolean);

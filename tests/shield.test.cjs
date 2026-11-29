@@ -29,6 +29,12 @@ function classify(pkg) {
   return execFileSync('sh', ['-c', script, 'sh', pkg], { encoding: 'utf8' }).trim();
 }
 
+test('status --json 覆盖页面所需字段', () => {
+  const keys = ['version', 'running', 'pid', 'enable', 'mode', 'template', 'interval', 'notify', 'shield',
+    'shield_deep', 'shield_prune', 'managed', 'skip', 'installed', 'scoped', 'applist', 'baseline', 'protect', 'templates'];
+  for (const key of keys) assert.ok(src.includes('"' + key + '":'), 'status 缺少字段 ' + key);
+});
+
 test('按精确清单与包名模式分类，普通应用不命中', () => {
   const cases = {
     'com.topjohnwu.magisk': 'root',

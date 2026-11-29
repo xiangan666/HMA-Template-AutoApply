@@ -93,6 +93,14 @@ su -c 'ls -l /data/adb/modules/hma_autoapply/webroot/status.js'
 
 静态快照可供只读展示；它不是写入接口。更新页面后退出模块 WebUI 再打开即可。读状态不会生成快照，守护同步或设置通知才会刷新快照。
 
+`1.2.1` 之前还有一个失效路径：`status --json` 漏掉 `shield_deep`，页面把该字段列为必需项，实时读状态时抛「模块状态字段不完整」，整段脚本中断，表现为整页空白、点「保存设置」无反应。核对字段是否齐全：
+
+```sh
+su -c "hma-autoapply status --json" | tr ',' '\n' | grep shield_deep
+```
+
+有输出说明 CLI 正常，页面仍未渲染时按上面的步骤重开 WebUI。
+
 ## 4. 页面版本号一直是旧值
 
 **现象**：模块已升级，WebUI 顶部徽章仍显示旧版本。
@@ -195,6 +203,14 @@ su -c "hma-autoapply shield prune"       # 立即回收一次
 回收范围：模板中「本模块写入过」或「`seen.txt` 记录过安装」的失效条目，作用域中本模块写入的条目。预置在黑名单、从未安装的包会保留。守护未运行、`SHIELD_PRUNE=0`，或应用在两次轮询之间装上又卸载时，自动回收不会发生，手动执行 `shield prune` 即可。
 
 模块自身的卸载（`uninstall.sh`）仍不改动 HMA 配置，这是有意为之：移除模块不应改变隐私配置。需要连同模块一起清空时，在卸载前执行 `unapply`。
+
+`1.2.1` 之前，回收对每个候选逐个起 `sed`/`grep`，196 条模板加 90 余条作用域空跑一次约 15 秒，按钮看起来像卡住或被管理器打断。升级后把名单一次性读入 `awk`，实测 1 秒内返回。判断是否真的执行过，看日志有没有 `prune:` 行：
+
+```sh
+su -c "grep prune: /data/adb/hma_autoapply/log.txt | tail -5"
+```
+
+没有 `prune:` 行时，先确认 `get shield_prune` 为 1 且守护在运行。
 
 ## 13. 识别漏掉或误加 root/LSP 应用
 
