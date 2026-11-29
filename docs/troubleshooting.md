@@ -181,13 +181,20 @@ su -c ": > /data/adb/hma_autoapply/log.txt"
 
 **处理**：改用不含上述字符的模板名（中文、字母、数字、空格、短横线安全）。已损坏时从 `snapshots/` 或备份恢复配置，再重新 `publish`。
 
-## 12. 卸载后 HMA 里仍有条目
+## 12. 卸载应用后 HMA 里仍有条目
 
-这是设计行为：`uninstall.sh` 只清理模块与数据目录，不改动 HMA 配置。需要清理时在 HMA 界面逐项取消，或用 CLI 在卸载前执行：
+**现象**：删掉某个应用后，模板黑名单或作用域里仍留着它的包名。
+
+**处理**：
 
 ```sh
-su -c "hma-autoapply unapply <包名...>"
+su -c "hma-autoapply get shield_prune"   # 1：守护下一轮自动回收
+su -c "hma-autoapply shield prune"       # 立即回收一次
 ```
+
+回收范围：模板中「本模块写入过」或「`seen.txt` 记录过安装」的失效条目，作用域中本模块写入的条目。预置在黑名单、从未安装的包会保留。守护未运行、`SHIELD_PRUNE=0`，或应用在两次轮询之间装上又卸载时，自动回收不会发生，手动执行 `shield prune` 即可。
+
+模块自身的卸载（`uninstall.sh`）仍不改动 HMA 配置，这是有意为之：移除模块不应改变隐私配置。需要连同模块一起清空时，在卸载前执行 `unapply`。
 
 ## 13. 识别漏掉或误加 root/LSP 应用
 

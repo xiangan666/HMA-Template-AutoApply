@@ -82,13 +82,23 @@ HMA 有两条读取路径：
 - 落盘仍走 `cat > config.json` 保持 inode、属主与 `0600`；
 - 判定规则见 [ADR 0006](adr/0006-shield-detection-layers.md)，包名库参考公开检测项目的风险应用清单。
 
-### 3.5 数据目录
+### 3.5 卸载回收
+
+写入与回收共用同一套边界定位逻辑，方向相反：
+
+- `tpl_add_apps` / `add_entry` 成功落盘后，把包名追加到 `managed.txt` / `managed.scope.txt`；这两份清单是「本模块写过什么」的事实记录；
+- `tpl_del_apps` 把目标模板 `appList` 的内容按逗号拆开、过滤、重新拼接，删除后比较 `applist_count` 是否减少，空数组输出 `[]`；
+- `prune_pkgs` 先取当前安装集，候选包若仍在安装列表则跳过；模板侧接受「本模块写入过」或「`seen.txt` 记录过安装」的包，作用域侧只接受托管清单命中。从未安装的预置条目不会被误删；
+- 守护每轮用 `comm -13 installed.txt known.txt` 得到本轮卸载集，`SHIELD_PRUNE=1` 时调用同一回收流程，随后才刷新 `known.txt`；
+- 手工加入模板、且从未在本机安装的应用不在 `seen.txt` 内，回收不会动它们；预置的风险应用名单因此得以保留。
+
+### 3.6 数据目录
 
 `/data/adb/hma_autoapply/`：
 
 | 文件 | 含义 | 生命周期 |
 | --- | --- | --- |
-| `config.sh` | 模块配置（ENABLE/TEMPLATE/INTERVAL/NOTIFY/MODE/SKIP_PKGS/PROTECT_PKGS） | 安装时创建，升级保留，卸载删除 |
+| `config.sh` | 模块配置（ENABLE/TEMPLATE/INTERVAL/NOTIFY/SHIELD/SHIELD_DEEP/SHIELD_PRUNE/MODE/SKIP_PKGS/PROTECT_PKGS） | 安装时创建，升级保留，卸载删除 |
 | `log.txt` | 运行日志，每行带时间戳 | 追加写，不自动轮转 |
 | `pid` | 守护进程 pid，用于单实例判定 | 启动写、退出删 |
 | `known.txt` | 基线：上一轮扫描到的全部包名 | 每轮覆盖 |
@@ -96,8 +106,12 @@ HMA 有两条读取路径：
 | `system.txt` | 本轮系统包集合（`pm list packages -s`） | 每轮覆盖 |
 | `in_scope.txt` | 当前作用域包名 | 每轮覆盖 |
 | `missing.txt` | 本轮实际写入的包名 | 每轮覆盖 |
-| `.tmp.json`、`.new.raw`、`.cand.raw` | 中间文件 | 每轮覆盖 |
-| `.shield.installed`、`.shield.sys`、`.shield.cand`、`.shield.scan`、`.shield.new` | 识别用临时文件，与守护的 `installed.txt` / `system.txt` 分开，避免并发截断 | 每次 `shield` 或同步覆盖 |
+| `managed.txt` | 本模块写入模板 `appList` 的包名 | 写入时追加，回收成功或应用卸载后移除 |
+| `managed.scope.txt` | 本模块写入 `scope` 的包名 | 同上 |
+| `seen.txt` | 曾在本机安装过的包名 | 每轮并入当前安装集，持续累积 |
+| `.tmp.json`、`.new.raw`、`.cand.raw`、`.removed.raw` | 中间文件 | 每轮覆盖 |
+| `.shield.installed`、`.shield.sys`、`.shield.cand`、`.shield.scan`、`.shield.new`、`.shield.del` | 识别与删除用临时文件，与守护的 `installed.txt` / `system.txt` 分开，避免并发截断 | 每次 `shield` 或同步覆盖 |
+| `.prune.installed`、`.prune.cand`、`.prune.tpl`、`.prune.scope` | 回收用临时文件 | 每次回收覆盖 |
 
 ## 4. 同步流程
 
@@ -110,12 +124,15 @@ HMA 有两条读取路径：
                  ├─ 配置缺失 → 记日志 "HMA 配置缺失"，本轮结束
                  └─ 采集 installed / system / scope
                       ├─ known.txt 为空 → 以当前安装集初始化基线
+                      ├─ 卸载集 = known - installed
                       ├─ MODE=full 或 once --full → 候选 = installed - scope
                       └─ MODE=incremental → 候选 = (installed - known) - scope
                            ├─ 新装包命中 root/LSP 规则 → 写入模板 appList，不进 scope
                            └─ 逐包过滤：保护名单 → 系统应用 → 跳过名单
                                 └─ add_entry()（写应用配置 + 发布 hook 配置 + 日志）
-                                     └─ 更新 known.txt、写 status.js、按需通知
+                      └─ SHIELD_PRUNE=1 且卸载集非空
+                           └─ prune_pkgs()：模板命中托管/规则 → 删除；作用域命中托管 → 删除
+                                └─ 更新 known.txt、写 status.js、按需通知
 ```
 
 `once` 与守护共用 `sync_once()`，区别只是前者在前台执行并输出一行摘要。
@@ -137,6 +154,7 @@ HMA 有两条读取路径：
 | 状态传递 | 静态 `status.js` + 桥接兜底 | 读状态与确认写入分别处理，读失败仍可展示快照 | 状态最多滞后一个轮询周期 |
 | 单实例 | `pid` 文件 + `pkill -f` | 防止 `service.sh` 与手动 `start` 并发拉起 | 进程名匹配可能误杀同名的用户脚本 |
 | 日志 | 单文件追加 | 现场排错优先，实现简单 | 不轮转，长期运行需手动清理 |
+| 卸载回收范围 | 只回收「曾装过」或本模块写入的条目 | 预置名单里有大量从未安装的风险应用，按「未安装」删会毁掉用户资产 | 曾装过但已从 `seen.txt` 丢失的条目需手工处理 |
 
 ## 7. 边界与已知限制
 
@@ -144,4 +162,4 @@ HMA 有两条读取路径：
 - 依赖 HMA 包名固定为 `com.tsng.hidemyapplist`，改包名需同步修改 `CFG_REAL`、`CFG_ALT` 与保护名单；
 - `scope` 中条目顺序为「新条目在前」，与 HMA 界面保存后的顺序不同，不影响语义；
 - hook 配置目录名含随机后缀，用通配匹配；存在多份时逐份复制；
-- 卸载不清理 HMA 中已写入的作用域条目，这是有意为之：避免卸载动作改变隐私配置。
+- 卸载本模块不改动 HMA 配置；应用被卸载后的条目回收由 `shield` 负责，需 `SHIELD_PRUNE=1` 或手动执行 `shield prune`；

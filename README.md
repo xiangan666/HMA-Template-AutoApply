@@ -3,7 +3,7 @@
 给 Hide My Applist（HMA）补上「新装应用自动套用模板」的能力：守护进程按固定间隔比对已安装应用与基线，把新装应用写进指定模板的作用域，同时维护 HMA 的应用私有配置与 hook 系统配置两份文件。
 
 - 模块 id：`hma_autoapply`
-- 当前版本：`1.1.0`（`versionCode` 10100，见 `VERSION` 与 `CHANGELOG.md`）
+- 当前版本：`1.2.0`（`versionCode` 10200，见 `VERSION` 与 `CHANGELOG.md`）
 - 交付状态：本地交付，仓库尚未配置远程，`dist/` 内含可直接刷入的 zip 与 SHA-256 摘要
 
 ## 用途
@@ -19,6 +19,7 @@ HMA 3.8.x 只能逐个应用手动勾选模板，配置结构里只有 `scope`�
 | 可调参数 | 轮询间隔 2–120 秒、开关、通知、跳过名单 |
 | 通知设置 | 点「应用后发通知」整行切换，再点「保存设置」。界面从模块读回后才提示「已保存」；只有实际套用新应用才发通知 |
 | root/LSP 识别 | 包名库、APK 的 Xposed 声明与授权权限三层判定，新装即写入当前模板黑名单；`shield scan` 可随时复查 |
+| 卸载回收 | 守护发现应用被卸载后，自动把它的模板与作用域条目移出；`shield prune` 可随时手动清理 |
 | 可观测 | `status` / `status --json` / `log`，WebUI 读取守护进程写出的静态状态快照 |
 | 安全写回 | `cat >` 覆盖保持 inode，属主 `u0_a353:u0_a353`、`0600`、SELinux 上下文不变 |
 
@@ -36,16 +37,16 @@ HMA 3.8.x 只能逐个应用手动勾选模板，配置结构里只有 `scope`�
 
 ## 安装
 
-1. 在 KSU 管理器「模块 → 从本地安装」中选择 [v1.1.0 安装包](dist/hma_autoapply_1.1.0.zip)；也可将安装包放到手机 `Download/` 目录后运行：
+1. 在 KSU 管理器「模块 → 从本地安装」中选择 [v1.2.0 安装包](dist/hma_autoapply_1.2.0.zip)；也可将安装包放到手机 `Download/` 目录后运行：
 
 ```sh
-su -c "/data/adb/ksud module install /sdcard/Download/hma_autoapply_1.1.0.zip"
+su -c "/data/adb/ksud module install /sdcard/Download/hma_autoapply_1.2.0.zip"
 ```
 
 2. 安装脚本会在首次安装时创建 `/data/adb/hma_autoapply/config.sh`，修正脚本执行位并建立 `hma-autoapply` 命令入口。
 3. 重启后 `service.sh` 自动常驻，无需再次操作。
 
-升级：覆盖安装新 zip 后重启设备，通知设置、日志和基线保留。回滚：刷回 [v1.0.7 安装包](dist/hma_autoapply_1.0.7.zip)。详见 [docs/deployment.md](docs/deployment.md)。
+升级：覆盖安装新 zip 后重启设备，通知设置、日志和基线保留。回滚：刷回 [v1.1.0 安装包](dist/hma_autoapply_1.1.0.zip)。详见 [docs/deployment.md](docs/deployment.md)。
 
 ## 最小可运行示例
 
@@ -61,7 +62,7 @@ su -c "hma-autoapply once"
 su -c "hma-autoapply status --json"
 ```
 
-预期：`status` 输出「模块版本: 1.1.0」「守护状态: 运行中 pid=…」，`once` 输出「本次新套用 N 个 …」或「保持最新 …」，`status --json` 中 `scoped` 与应用配置实际条数一致。
+预期：`status` 输出「模块版本: 1.2.0」「守护状态: 运行中 pid=…」，`once` 输出「本次新套用 N 个 …」或「保持最新 …」，`status --json` 中 `scoped` 与应用配置实际条数一致。
 
 ## 常用命令
 
@@ -77,7 +78,8 @@ hma-autoapply set enable 1             # 自动套用开关
 hma-autoapply set notify 1             # 批量套用后发通知
 hma-autoapply set skip "com.a com.b"   # 跳过名单
 hma-autoapply protect [list|add|del]   # 保护名单（永不写入作用域）
-hma-autoapply shield [list|scan|apply] [--deep|--weak]  # 识别 root/LSP 应用并写入黑名单
+hma-autoapply shield [list|scan|apply|prune] [--deep|--weak]  # 识别 root/LSP 应用、写入或清理黑名单
+hma-autoapply set shield_prune 1       # 卸载后自动回收条目（默认开启）
 hma-autoapply baseline [reset]         # 查看 / 重建基线
 hma-autoapply apply <pkg> | unapply <pkg>
 hma-autoapply publish                  # 应用配置同步到 hook 配置
@@ -92,7 +94,7 @@ hma-autoapply log [n] | version | config
 HMA-Template-AutoApply/
 ├── README.md                  # 本文件：用途、安装、示例、文档导航
 ├── CHANGELOG.md               # 版本历史（Keep a Changelog）
-├── VERSION                    # 版本事实源：1.1.0
+├── VERSION                    # 版本事实源：1.2.0
 ├── LICENSE                    # 授权状态与版权声明（当前为专有授权）
 ├── CONTRIBUTING.md            # 开发环境、检查与提交流程
 ├── SECURITY.md                # 支持范围与漏洞上报
@@ -109,7 +111,7 @@ HMA-Template-AutoApply/
 │   ├── action.sh              # KSU 动作按钮：立即同步并打印状态
 │   ├── bin/hma-autoapply      # CLI + 守护进程（核心）
 │   └── webroot/index.html     # WebUI 设置面板，读取 status.js
-├── tests/                     # WebUI 与识别规则的隔离回归
+├── tests/                     # WebUI、识别规则与卸载回收的隔离回归（19 项）
 ├── tools/
 │   ├── build_zip.py           # 打包 dist/hma_autoapply_<version>.zip
 │   ├── verify.py              # 版本一致性、语法、文档、敏感信息校验
@@ -120,7 +122,7 @@ HMA-Template-AutoApply/
 ├── docs/                      # 设计与运维文档，入口见下方导航
 ├── legacy/90_hma_autoapply.sh # 0.9 原型（service.d 单文件版），仅存档
 ├── snapshots/                 # 线上 HMA 配置快照
-└── dist/                      # 构建产物：1.0.7（回滚用）与 1.1.0
+└── dist/                      # 构建产物：1.0.7 / 1.1.0（回滚用）与 1.2.0
 ```
 
 ## 验证入口

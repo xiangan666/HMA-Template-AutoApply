@@ -18,8 +18,8 @@ function page(opts = {}) {
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id);
   }
-  const data = {version, running:false, pid:0, enable:1, notify:0, shield:1, mode:'incremental',
-    template:'示例', templates:['示例'], interval:8, skip:'', protect:'', installed:2, scoped:1, baseline:2, applist:1};
+  const data = {version, running:false, pid:0, enable:1, notify:0, shield:1, shield_deep:0, shield_prune:1,
+    managed:0, mode:'incremental', template:'示例', templates:['示例'], interval:8, skip:'', protect:'', installed:2, scoped:1, baseline:2, applist:1};
   const calls = [], names = [];
   const ctx = {document:{getElementById:el, createElement:element, body:element()},
     HMA_STATUS:{...data}, console, setInterval:()=>0, clearTimeout,
@@ -73,4 +73,24 @@ for (const problem of ['error', 'timeout', 'ignoreWrite', 'offline']) {
 test('重复点保存只派发一次写请求', async () => {
   const p = page(); p.toggle(true); await Promise.all([p.ctx.save(), p.ctx.save()]);
   assert.equal(p.calls.filter(x => x === 'set notify 1').length, 1);
+});
+
+test('脚本引用的控件 ID 都存在于页面', () => {
+  const ids = ['tpl', 'mode', 'interval', 'enable', 'notify', 'shield', 'shieldDeep', 'shieldPrune', 'skip',
+    'save', 'saveResult', 'shieldScan', 'shieldApply', 'shieldPruneBtn', 'sync', 'full', 'start', 'stop',
+    'restart', 'baseline', 'diagBtn', 'refresh', 'log', 'logTime', 'probe', 'toast', 'ver',
+    'sState', 'sScoped', 'sInst', 'sApplist', 'sManaged', 'sBase', 'sProt', 'dot'];
+  for (const id of ids) assert.ok(html.includes('id="' + id + '"'), '页面缺少 #' + id);
+  const declared = [...code.matchAll(/var (?:fields|switches) = \{([\s\S]*?)\};/g)]
+    .flatMap((m) => [...m[1].matchAll(/([\w$]+)['"]?:/g)].map((k) => k[1]));
+  assert.ok(declared.length >= 9);
+  for (const key of declared) assert.ok(ids.includes(key), '脚本字段与控件 ID 不一致: ' + key);
+});
+
+test('开关按配置键回填，深度与回收开关各自独立', () => {
+  const p = page();
+  p.ctx.render({...p.data, shield_deep: 1, shield_prune: 0});
+  assert.equal(p.el('shieldDeep').checked, true);
+  assert.equal(p.el('shieldPrune').checked, false);
+  assert.equal(p.el('shield').checked, true);
 });

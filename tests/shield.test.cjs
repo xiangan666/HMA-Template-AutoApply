@@ -103,3 +103,100 @@ test('全部已存在时不改写文件内容', () => {
   const after = withConfig(text, { args: ['com.a'] });
   assert.deepEqual(after.templates['示例'].appList, ['com.a']);
 });
+
+function withRemove(json, args) {
+  const dir = mkdtempSync(join(__dirname, '.tmp-'));
+  try {
+    const cfg = join(dir, 'config.json');
+    require('node:fs').writeFileSync(cfg, json, 'utf8');
+    const script = [
+      'DATA="$1"', 'CFG="$2"', 'TEMPLATE="$3"',
+      'log() { :; }', 'publish_sys() { :; }',
+      block('applist_count'), block('tpl_applist_raw'),
+      block('tpl_applist_has'), block('tpl_del_apps'),
+      'shift 3', 'tpl_del_apps "$@"', 'cat "$CFG"',
+    ].join('\n') + '\n';
+    const out = execFileSync('sh', ['-c', script, 'sh', dir, cfg, '示例', ...args], { encoding: 'utf8' });
+    return JSON.parse(out.slice(out.indexOf('{')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('删除首尾与中间条目后数组仍是合法 JSON', () => {
+  const before = {
+    configVersion: 7,
+    templates: {
+      '示例': { isWhitelist: false, appList: ['com.a', 'com.b', 'com.c', 'com.d'] },
+      '保留': { isWhitelist: true, appList: ['com.b'] },
+    },
+    scope: { 'com.game': { applyTemplates: ['示例'] } },
+  };
+  const after = withRemove(JSON.stringify(before), ['com.a', 'com.c', 'com.d']);
+  assert.deepEqual(after.templates['示例'].appList, ['com.b']);
+  assert.deepEqual(after.templates['保留'].appList, ['com.b']);
+  assert.deepEqual(after.scope, before.scope);
+  assert.equal(after.configVersion, 7);
+});
+
+test('删除全部条目得到空数组；不存在的包不改写文件', () => {
+  const one = { templates: { '示例': { isWhitelist: false, appList: ['com.example.magisk'] } }, scope: {} };
+  const empty = withRemove(JSON.stringify(one), ['com.example.magisk']);
+  assert.deepEqual(empty.templates['示例'].appList, []);
+
+  const text = JSON.stringify(one);
+  const same = withRemove(text, ['com.not.installed']);
+  assert.equal(JSON.stringify(same), text);
+});
+
+function withPrune(json, { installed, managed = [], seen = [] }) {
+  const dir = mkdtempSync(join(__dirname, '.tmp-'));
+  try {
+    const cfg = join(dir, 'config.json');
+    require('node:fs').writeFileSync(cfg, json, 'utf8');
+    if (managed.length) require('node:fs').writeFileSync(join(dir, 'managed.txt'), managed.join('\n') + '\n');
+    if (seen.length) require('node:fs').writeFileSync(join(dir, 'seen.txt'), seen.join('\n') + '\n');
+    const script = [
+      'DATA="$1"', 'CFG="$2"', 'TEMPLATE="示例"',
+      'SHIELD_ROOT="com.topjohnwu.magisk"', 'SHIELD_LSP=""', 'SHIELD_VIRT=""', 'SHIELD_TOOL=""',
+      'log() { :; }', 'publish_sys() { :; }',
+      'installed_list() { printf "%s\\n" ' + installed.join(' ') + '; }',
+      block('scope_keys'), block('applist_count'), block('tpl_applist_raw'), block('tpl_applist_has'),
+      block('tpl_del_apps'), block('pkg_scoped'), block('del_entry'),
+      block('list_add'), block('list_del'), block('list_has'),
+      block('in_managed'), block('in_scope_managed'), block('seen_merge'), block('seen_has'),
+      block('prune_pkgs'),
+      "tpl_applist_raw | tr ',' '\\n' | sed 's/^\"//; s/\"$//' | grep -v '^$' | sort -u > \"$1/cand\"",
+      'prune_pkgs "$1/cand"',
+      'cat "$CFG"',
+    ].join('\n') + '\n';
+    const out = execFileSync('sh', ['-c', script, 'sh', dir, cfg], { encoding: 'utf8' });
+    return JSON.parse(out.slice(out.indexOf('{')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('回收只处理确认装过或本模块写入的条目，预置名单保持原样', () => {
+  const before = {
+    templates: {
+      '示例': { isWhitelist: false, appList: ['com.tencent.mm', 'com.example.used', 'com.example.tool', 'com.topjohnwu.magisk'] },
+    },
+    scope: {},
+  };
+  const after = withPrune(JSON.stringify(before), {
+    installed: ['com.tencent.mm'],
+    managed: ['com.example.tool'],
+    seen: ['com.tencent.mm', 'com.example.used'],
+  });
+  assert.deepEqual(after.templates['示例'].appList, ['com.tencent.mm', 'com.topjohnwu.magisk']);
+});
+
+test('从未安装的条目即使命中包名规则也不会被回收', () => {
+  const before = {
+    templates: { '示例': { isWhitelist: false, appList: ['com.topjohnwu.magisk', 'com.example.never'] } },
+    scope: {},
+  };
+  const after = withPrune(JSON.stringify(before), { installed: ['com.tencent.mm'], seen: ['com.tencent.mm'] });
+  assert.deepEqual(after.templates['示例'].appList, ['com.topjohnwu.magisk', 'com.example.never']);
+});

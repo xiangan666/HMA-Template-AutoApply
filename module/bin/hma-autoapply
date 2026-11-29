@@ -1,8 +1,9 @@
 #!/system/bin/sh
 # ============================================================
-# hma-autoapply 1.1.0
+# hma-autoapply 1.2.0
 # 新装应用自动套用 Hide My Applist 模板（KernelSU 模块）
 # ------------------------------------------------------------
+# 1.2.0：卸载应用后自动回收模板与作用域条目，并重做 WebUI 操作区。
 # 1.1.0：新增 root / LSPosed 应用识别，新装即写入当前模板黑名单。
 # 1.0.1 起的安全策略：
 #   - 默认 MODE=incremental：只处理「基线之后新装」的应用，
@@ -16,12 +17,13 @@
 #   hma-autoapply status [--json] | start | stop | restart
 #   hma-autoapply once [--full]
 #   hma-autoapply templates [--json]
-#   hma-autoapply set <template|interval|enable|notify|skip|mode> <value>
+#   hma-autoapply set <template|interval|enable|notify|shield|shield_deep|shield_prune|skip|mode> <value>
+#   hma-autoapply shield [list|scan|apply|prune] [--deep|--weak]
 #   hma-autoapply apply <pkg...> | unapply <pkg...>
 #   hma-autoapply use-template <名> | baseline [reset] | protect [list|add|del]
 #   hma-autoapply log [n] | version
 # ============================================================
-VERSION="1.1.0"
+VERSION="1.2.0"
 # ------------------------------------------------------------
 # root / LSPosed 识别：命中项写入当前模板的 appList（黑名单），
 # 不写入 scope，也不对它们套用模板。
@@ -51,6 +53,7 @@ INTERVAL=8
 NOTIFY=0
 SHIELD=1
 SHIELD_DEEP=0
+SHIELD_PRUNE=1
 MODE=incremental
 SKIP_PKGS=""
 PROTECT_PKGS="$PROTECT_DEFAULT"
@@ -63,6 +66,7 @@ EOC
 [ -n "$NOTIFY" ] || NOTIFY=0
 [ -n "$SHIELD" ] || SHIELD=1
 [ -n "$SHIELD_DEEP" ] || SHIELD_DEEP=0
+[ -n "$SHIELD_PRUNE" ] || SHIELD_PRUNE=1
 [ -n "$MODE" ] || MODE="incremental"
 [ -n "$SKIP_PKGS" ] || SKIP_PKGS=""
 [ -n "$PROTECT_PKGS" ] || PROTECT_PKGS="$PROTECT_DEFAULT"
@@ -76,6 +80,7 @@ INTERVAL=$INTERVAL
 NOTIFY=$NOTIFY
 SHIELD=$SHIELD
 SHIELD_DEEP=$SHIELD_DEEP
+SHIELD_PRUNE=$SHIELD_PRUNE
 MODE=$MODE
 SKIP_PKGS="$SKIP_PKGS"
 PROTECT_PKGS="$PROTECT_PKGS"
@@ -105,7 +110,9 @@ applist_count() {
         | tr ',' '\n' | grep -c '^"'
 }
 
-pkg_scoped() { grep -qF "\"$1\":{" "$2" 2>/dev/null; }
+pkg_scoped() {
+    grep -qF "\"$1\":{" "$2" 2>/dev/null
+}
 
 # HMA 给 hook 用的系统配置（目标应用进程实际读取这份）
 hook_cfgs() { ls /data/misc/systemkeys/hide_my_applist_*/config.json 2>/dev/null; }
@@ -126,6 +133,41 @@ is_system_pkg() { grep -qx "$1" "$DATA/system.txt" 2>/dev/null; }
 is_protected() { case " $PROTECT_PKGS " in *" $1 "*) return 0 ;; esac; return 1; }
 is_skipped() { case " $SKIP_PKGS " in *" $1 "*) return 0 ;; esac; return 1; }
 
+# 本模块写入过的包：模板与作用域各记一份，卸载后据此精确回收。
+# 配合 seen.txt（曾安装记录），预置名单里从未安装的包不会被误删。
+list_add() {
+    [ -n "$2" ] || return 0
+    printf '%s\n' "$2" >> "$1" 2>/dev/null || return 0
+    sort -u "$1" -o "$1" 2>/dev/null
+    return 0
+}
+list_del() {
+    [ -f "$1" ] || return 0
+    grep -vxF "$2" "$1" > "$1.tmp" 2>/dev/null || :
+    mv -f "$1.tmp" "$1" 2>/dev/null || rm -f "$1.tmp"
+    return 0
+}
+list_has() {
+    grep -qxF "$2" "$1" 2>/dev/null
+}
+in_managed() {
+    list_has "$DATA/managed.txt" "$1"
+}
+in_scope_managed() {
+    list_has "$DATA/managed.scope.txt" "$1"
+}
+# 曾出现过的安装记录：只有「装过又消失」的包才算卸载，
+# 预置在黑名单里、从未安装的条目保持原样。
+seen_merge() {
+    [ -f "$1" ] || return 0
+    cat "$DATA/seen.txt" "$1" 2>/dev/null | grep -v '^$' | sort -u > "$DATA/.seen.tmp" 2>/dev/null || return 0
+    mv -f "$DATA/.seen.tmp" "$DATA/seen.txt" 2>/dev/null
+    return 0
+}
+seen_has() {
+    list_has "$DATA/seen.txt" "$1"
+}
+
 is_running() { [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; }
 
 notify() {
@@ -144,6 +186,7 @@ add_entry() {
     chown u0_a353:u0_a353 "$CFG" 2>/dev/null
     chmod 600 "$CFG" 2>/dev/null
     publish_sys
+    list_add "$DATA/managed.scope.txt" "$ap"
     log "add: $ap -> $TEMPLATE"
     return 0
 }
@@ -156,6 +199,7 @@ del_entry() {
     chown u0_a353:u0_a353 "$CFG" 2>/dev/null
     chmod 600 "$CFG" 2>/dev/null
     publish_sys
+    list_del "$DATA/managed.scope.txt" "$dp"
     log "del: $dp"
     return 0
 }
@@ -236,10 +280,12 @@ tpl_applist_has() {
 # 把包名插入当前模板的 appList，保持单行 JSON 与文件 inode
 tpl_add_apps() {
     ta_new=""
+    ta_added=""
     for ta_pkg in "$@"; do
         [ -n "$ta_pkg" ] || continue
         tpl_applist_has "$ta_pkg" && continue
         ta_new="$ta_new\"$ta_pkg\","
+        ta_added="$ta_added $ta_pkg"
     done
     [ -n "$ta_new" ] || return 0
     ta_new=${ta_new%,}
@@ -273,6 +319,122 @@ tpl_add_apps() {
         return 1
     fi
     publish_sys
+    for ta_pkg in $ta_added; do list_add "$DATA/managed.txt" "$ta_pkg"; done
+    return 0
+}
+
+# 从当前模板 appList 删除包名：先定位目标模板对象，再按逗号重建数组，
+# 保证剩余元素之间的分隔符与空数组都仍是合法 JSON。
+tpl_del_apps() {
+    td_has=0
+    : > "$DATA/.shield.del"
+    for td_pkg in "$@"; do
+        [ -n "$td_pkg" ] || continue
+        tpl_applist_has "$td_pkg" || continue
+        printf '%s\n' "$td_pkg" >> "$DATA/.shield.del"
+        td_has=$((td_has + 1))
+    done
+    [ "$td_has" -gt 0 ] || return 0
+    [ -f "$CFG" ] || return 1
+    if [ "$(wc -l < "$CFG" 2>/dev/null)" -gt 2 ]; then
+        log 'shield: 配置不是单行 JSON，跳过模板删除'
+        return 1
+    fi
+    td_before=$(applist_count "$CFG")
+    awk -v tpl="$TEMPLATE" -v delf="$DATA/.shield.del" '
+        BEGIN { while ((getline d < delf) > 0) del[d] = 1 }
+        {
+            p = index($0, "\"" tpl "\":{")
+            if (p == 0) { print; next }
+            t = substr($0, p)
+            k = index(t, "\"appList\":[")
+            if (k == 0) { print; next }
+            after = substr($0, p + k + 10)
+            e = index(after, "]")
+            if (e == 0) { print; next }
+            n = split(substr(after, 1, e - 1), parts, ",")
+            out = ""
+            for (i = 1; i <= n; i++) {
+                v = parts[i]
+                gsub(/^[ \t]+|[ \t]+$/, "", v)
+                if (v == "") continue
+                tok = v
+                gsub(/^"|"$/, "", tok)
+                if (tok in del) continue
+                out = (out == "" ? v : out "," v)
+            }
+            print substr($0, 1, p + k + 9) out "]" substr(after, e + 1)
+        }' "$CFG" > "$DATA/.tmp.json" 2>/dev/null || return 1
+    [ -s "$DATA/.tmp.json" ] || return 1
+    cat "$DATA/.tmp.json" > "$CFG"
+    chown u0_a353:u0_a353 "$CFG" 2>/dev/null
+    chmod 600 "$CFG" 2>/dev/null
+    td_after=$(applist_count "$CFG")
+    if [ "$td_after" -ge "$td_before" ]; then
+        log "shield: 模板删除后条目未减少 ($td_before -> $td_after)"
+        return 1
+    fi
+    publish_sys
+    return 0
+}
+
+# 从模板与作用域回收已卸载的条目
+#   $1 候选包名文件（每行一个）
+# 模板侧接受「本模块写入过」或「曾安装过」；作用域侧只回收本模块写入的条目。
+# 预置在名单里、从未安装的包不会被当作卸载处理。
+prune_pkgs() {
+    pp_file="$1"
+    [ -s "$pp_file" ] || return 0
+    installed_list > "$DATA/.prune.installed"
+    seen_merge "$DATA/.prune.installed"
+    : > "$DATA/.prune.tpl"
+    : > "$DATA/.prune.scope"
+    while read -r pp_pkg; do
+        [ -n "$pp_pkg" ] || continue
+        grep -qxF "$pp_pkg" "$DATA/.prune.installed" && continue
+        if tpl_applist_has "$pp_pkg"; then
+            if in_managed "$pp_pkg" || seen_has "$pp_pkg"; then
+                printf '%s\n' "$pp_pkg" >> "$DATA/.prune.tpl"
+            fi
+        fi
+        if pkg_scoped "$pp_pkg" "$CFG" && in_scope_managed "$pp_pkg"; then
+            printf '%s\n' "$pp_pkg" >> "$DATA/.prune.scope"
+        fi
+    done < "$pp_file"
+    pp_t=0; pp_s=0
+    if [ -s "$DATA/.prune.tpl" ]; then
+        tpl_del_apps $(tr '\n' ' ' < "$DATA/.prune.tpl") && pp_t=$(wc -l < "$DATA/.prune.tpl")
+        while read -r pp_pkg; do list_del "$DATA/managed.txt" "$pp_pkg"; done < "$DATA/.prune.tpl"
+    fi
+    if [ -s "$DATA/.prune.scope" ]; then
+        while read -r pp_pkg; do
+            del_entry "$pp_pkg" && pp_s=$((pp_s + 1))
+        done < "$DATA/.prune.scope"
+    fi
+    [ "$pp_t" -gt 0 ] || [ "$pp_s" -gt 0 ] || return 0
+    log "prune: 模板 -$pp_t 作用域 -$pp_s"
+    printf '已清理 %s 条模板条目、%s 条作用域条目：%s\n' \
+        "$pp_t" "$pp_s" "$(tr '\n' ' ' < "$DATA/.prune.tpl")"
+    return 0
+}
+
+# 扫描当前配置，回收已卸载条目
+shield_prune() {
+    resolve_cfg
+    if [ ! -f "$CFG" ]; then
+        echo "HMA 配置尚未就绪: $CFG" >&2
+        return 1
+    fi
+    {
+        tpl_applist_raw | tr ',' '\n' | sed 's/^"//; s/"$//'
+        scope_keys "$CFG"
+    } | grep -v '^$' | sort -u > "$DATA/.prune.cand"
+    sp_out=$(prune_pkgs "$DATA/.prune.cand")
+    if [ -n "$sp_out" ]; then
+        echo "$sp_out"
+    else
+        echo "没有需要清理的条目（模板 $(applist_count "$CFG") 条 / 作用域 $(scope_keys "$CFG" | wc -l) 条）"
+    fi
     return 0
 }
 
@@ -294,6 +456,10 @@ do_shield() {
         echo "HMA 配置尚未就绪: $CFG" >&2
         return 1
     fi
+    if [ "$ds_sub" = "prune" ]; then
+        shield_prune
+        return $?
+    fi
     if [ "$ds_sub" = "list" ]; then
         ds_n=0
         for ds_pkg in $(tpl_applist_raw | tr ',' '\n' | sed 's/^"//; s/"$//' | grep -v '^$'); do
@@ -305,6 +471,7 @@ do_shield() {
         return 0
     fi
     installed_list > "$DATA/.shield.installed"
+    seen_merge "$DATA/.shield.installed"
     system_list > "$DATA/.shield.sys"
     : > "$DATA/.shield.cand"
     : > "$DATA/.shield.scan"
@@ -347,18 +514,26 @@ do_shield() {
     if [ "$ds_weak_n" -gt 0 ]; then
         echo "另有 $ds_weak_n 个弱信号条目（仅 dex 引用 XposedBridge），未自动写入；加 --weak 可一并加入"
     fi
-    if [ -z "$ds_add" ]; then
+    if [ -n "$ds_add" ]; then
+        if tpl_add_apps $ds_add; then
+            log "shield apply:$ds_add"
+            echo "已写入黑名单:$ds_add"
+        else
+            echo "写入黑名单失败，原配置未被覆盖" >&2
+            return 1
+        fi
+    else
         echo "黑名单已包含全部识别结果"
-        return 0
     fi
-    if tpl_add_apps $ds_add; then
-        log "shield apply:$ds_add"
-        echo "已写入黑名单:$ds_add"
-        echo "模板「$TEMPLATE」条目: $(applist_count "$CFG") 条"
-        return 0
+    if [ "$SHIELD_PRUNE" = "1" ]; then
+        ds_pout=$(shield_prune)
+        case "$ds_pout" in
+            没有*) ;;
+            *) echo "$ds_pout" ;;
+        esac
     fi
-    echo "写入黑名单失败，原配置未被覆盖" >&2
-    return 1
+    echo "模板「$TEMPLATE」条目: $(applist_count "$CFG") 条"
+    return 0
 }
 
 installed_list() { pm list packages 2>/dev/null | sed 's/^package://' | sort -u; }
@@ -373,6 +548,7 @@ sync_once() {
         return 1
     fi
     installed_list > "$DATA/installed.txt"
+    seen_merge "$DATA/installed.txt"
     system_list > "$DATA/system.txt"
     scope_keys "$CFG" | sort -u > "$DATA/in_scope.txt"
 
@@ -380,6 +556,9 @@ sync_once() {
         installed_list > "$DATA/known.txt"
         log "baseline init: $(wc -l < "$DATA/known.txt")"
     fi
+
+    # 卸载检测：已知清单里有、当前已不存在的包，回收其模板与作用域条目
+    comm -13 "$DATA/installed.txt" "$DATA/known.txt" > "$DATA/.removed.raw" 2>/dev/null || :
 
     if [ "$run_mode" = "--full" ] || [ "$MODE" = "full" ]; then
         comm -23 "$DATA/installed.txt" "$DATA/in_scope.txt" > "$DATA/.cand.raw" 2>/dev/null
@@ -422,6 +601,15 @@ sync_once() {
         printf '%s\n' "$p" >> "$DATA/missing.txt"
         if add_entry "$p"; then cnt=$((cnt + 1)); fi
     done < "$DATA/.cand.raw"
+
+    if [ "$SHIELD_PRUNE" = "1" ] && [ -s "$DATA/.removed.raw" ]; then
+        pr_out=$(prune_pkgs "$DATA/.removed.raw")
+        if [ -n "$pr_out" ]; then
+            log "shield prune: $(tr '\n' ' ' < "$DATA/.removed.raw")"
+            notify "$(wc -l < "$DATA/.removed.raw") 个已卸载应用的条目已清理"
+            echo "$pr_out"
+        fi
+    fi
 
     installed_list > "$DATA/known.txt"
     total=$(wc -l < "$DATA/installed.txt" 2>/dev/null)
@@ -498,8 +686,10 @@ status_json() {
     tj=""
     for t in $(templates_list "$CFG"); do tj="$tj\"$t\","; done
     tj=$(printf '%s' "$tj" | sed 's/,$//')
-    printf '{"version":"%s","running":%s,"pid":%s,"enable":%s,"mode":"%s","template":"%s","interval":%s,"notify":%s,"shield":%s,"skip":"%s","installed":%s,"scoped":%s,"applist":%s,"baseline":%s,"protect":"%s","templates":[%s]}' \
-        "$VERSION" "$rs" "$pd" "$ENABLE" "$MODE" "$TEMPLATE" "$INTERVAL" "$NOTIFY" "$SHIELD" "$SKIP_PKGS" "$inst" "$scoped" "$(applist_count "$CFG")" "$base" "$PROTECT_PKGS" "$tj"
+    printf '{"version":"%s","running":%s,"pid":%s,"enable":%s,"mode":"%s","template":"%s","interval":%s,"notify":%s,"shield":%s,"shield_prune":%s,"managed":%s,"skip":"%s","installed":%s,"scoped":%s,"applist":%s,"baseline":%s,"protect":"%s","templates":[%s]}' \
+        "$VERSION" "$rs" "$pd" "$ENABLE" "$MODE" "$TEMPLATE" "$INTERVAL" "$NOTIFY" "$SHIELD" "$SHIELD_PRUNE" \
+        "$( [ -f "$DATA/managed.txt" ] && wc -l < "$DATA/managed.txt" || echo 0 )" \
+        "$SKIP_PKGS" "$inst" "$scoped" "$(applist_count "$CFG")" "$base" "$PROTECT_PKGS" "$tj"
 }
 
 # 给 WebView 用的静态快照：webroot/status.js -> window.HMA_STATUS
@@ -527,6 +717,7 @@ do_status() {
     echo "轮询间隔: ${INTERVAL}s"
     echo "通知提示: NOTIFY=$NOTIFY"
     echo "识别名单: SHIELD=$SHIELD / SHIELD_DEEP=$SHIELD_DEEP（root/LSP 类新装应用自动写入模板黑名单）"
+    echo "卸载回收: SHIELD_PRUNE=$SHIELD_PRUNE（已卸载条目自动移出模板与作用域，托管 $( [ -f "$DATA/managed.txt" ] && wc -l < "$DATA/managed.txt" || echo 0 ) 条）"
     echo "跳过名单: ${SKIP_PKGS:-（空）}"
     echo "保护名单: $(echo $PROTECT_PKGS | wc -w) 个（桌面/SystemUI/设置/KSU/LSPosed/HMA 等）"
     echo "HMA 配置: $CFG"
@@ -628,8 +819,9 @@ case "$1" in
             skip) SKIP_PKGS="$val"; save_conf; echo "SKIP_PKGS=$val 已保存" ;;
             shield) case "$val" in 0|1) ;; *) echo "SHIELD 取值为 0 或 1" >&2; exit 2 ;; esac; SHIELD="$val"; save_conf; echo "SHIELD=$val 已保存" ;;
             shield_deep) case "$val" in 0|1) ;; *) echo "SHIELD_DEEP 取值为 0 或 1" >&2; exit 2 ;; esac; SHIELD_DEEP="$val"; save_conf; echo "SHIELD_DEEP=$val 已保存" ;;
+            shield_prune) case "$val" in 0|1) ;; *) echo "SHIELD_PRUNE 取值为 0 或 1" >&2; exit 2 ;; esac; SHIELD_PRUNE="$val"; save_conf; echo "SHIELD_PRUNE=$val 已保存" ;;
             mode) MODE="$val"; save_conf; echo "MODE=$val 已保存" ;;
-            *) echo "可设置项: template|interval|enable|notify|skip|mode" ;;
+            *) echo "可设置项: template|interval|enable|notify|shield|shield_deep|shield_prune|skip|mode" ;;
         esac
         ;;
     get)
@@ -640,6 +832,7 @@ case "$1" in
             notify) echo "$NOTIFY" ;;
             shield) echo "$SHIELD" ;;
             shield_deep) echo "$SHIELD_DEEP" ;;
+            shield_prune) echo "$SHIELD_PRUNE" ;;
             skip) echo "$SKIP_PKGS" ;;
             mode) echo "$MODE" ;;
             *) echo "$TEMPLATE" ;;
@@ -652,6 +845,7 @@ case "$1" in
         echo "NOTIFY=$NOTIFY"
         echo "SHIELD=$SHIELD"
         echo "SHIELD_DEEP=$SHIELD_DEEP"
+        echo "SHIELD_PRUNE=$SHIELD_PRUNE"
         echo "MODE=$MODE"
         echo "SKIP_PKGS=$SKIP_PKGS"
         echo "PROTECT_PKGS=$PROTECT_PKGS"
@@ -668,8 +862,11 @@ case "$1" in
         echo "hma-autoapply $VERSION"
         echo "status [--json] | start | stop | restart | once [--full]"
         echo "templates [--json] | baseline [reset] | protect [list|add|del]"
-        echo "set <template|interval|enable|notify|shield|skip|mode> <v> | get <key> | config"
-        echo "shield [list|scan|apply] [--deep|--weak]   # 识别 root/LSP 应用并写入黑名单"
+        echo "set <template|interval|enable|notify|shield|shield_deep|shield_prune|skip|mode> <v> | get <key> | config"
+        echo "shield [list|scan|apply|prune] [--deep|--weak]"
+        echo "  scan   只读识别 root/LSP 应用"
+        echo "  apply  识别并写入当前模板黑名单"
+        echo "  prune  清理已卸载应用的残留条目"
         echo "apply <pkg...> | unapply <pkg...> | use-template <名> | log [n]"
         ;;
 esac

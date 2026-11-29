@@ -3,134 +3,204 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
 <title>HMA 模板自动套用</title>
 <style>
   :root{
-    --bg:#0e1014; --card:#171a21; --card2:#1e222b; --line:#262b36;
-    --txt:#e8ebf2; --dim:#8b94a7; --accent:#7c5cff; --ok:#3ddc97; --err:#ff5d73;
+    --bg:#0d0f14; --card:#161a22; --field:#1d222c; --line:#262c38;
+    --txt:#e9edf5; --dim:#8d97ab; --accent:#7c5cff; --accent-soft:rgba(124,92,255,.16);
+    --ok:#3ddc97; --err:#ff5d73; --warn:#f2c14e;
   }
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-  body{margin:0;padding:18px 14px 90px;background:radial-gradient(120% 60% at 50% 0%,#1a1b2e 0%,var(--bg) 55%);color:var(--txt);
+  body{margin:0;padding:20px 14px 120px;color:var(--txt);
+       background:radial-gradient(120% 55% at 50% 0%,#1a1b2e 0%,var(--bg) 60%);
        font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Noto Sans CJK SC",sans-serif}
-  h1{font-size:20px;margin:0 0 2px;letter-spacing:.5px}
-  .sub{color:var(--dim);font-size:12.5px}
-  .badge{display:inline-block;padding:2px 8px;border-radius:99px;background:#2a2350;color:#c3b6ff;font-size:11.5px;margin-left:8px;vertical-align:2px}
-  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0}
-  .stat{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 10px;text-align:center}
-  .stat b{display:block;font-size:19px;font-weight:650;line-height:1.3}
-  .stat span{color:var(--dim);font-size:11.5px}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;margin-bottom:12px}
-  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0}
-  .row+.row{border-top:1px dashed var(--line)}
-  .row label{color:var(--dim);font-size:13.5px;flex:0 0 auto}
-  select,input,textarea{background:var(--card2);color:var(--txt);border:1px solid var(--line);border-radius:11px;
+  h1{font-size:19px;margin:0;letter-spacing:.3px}
+  h2{font-size:13px;margin:0 0 10px;color:var(--dim);font-weight:600;letter-spacing:.6px}
+  .top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}
+  .sub{color:var(--dim);font-size:12px;margin:4px 0 0}
+  .badge{padding:3px 9px;border-radius:99px;background:var(--accent-soft);color:#c9bdff;
+         font-size:11.5px;white-space:nowrap}
+  .status{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:14px 16px;margin-bottom:12px}
+  .status-head{display:flex;align-items:center;gap:8px;font-size:14px}
+  .status-head b{font-weight:600}
+  .link{margin-left:auto;background:none;border:0;color:var(--dim);font:inherit;font-size:12.5px;padding:4px 2px}
+  .link:active{color:var(--txt)}
+  .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:2px;margin-top:12px;text-align:center}
+  .metrics div+div{border-left:1px solid var(--line)}
+  .metrics b{display:block;font-size:18px;font-weight:650;line-height:1.25}
+  .metrics span{color:var(--dim);font-size:11px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:15px 16px;margin-bottom:12px}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;
+       border-top:1px solid rgba(38,44,56,.7);font-size:13.5px;color:var(--dim)}
+  .card .row:first-of-type{border-top:0}
+  .row select,.row input[type=number]{max-width:56%}
+  select,input,textarea{background:var(--field);color:var(--txt);border:1px solid var(--line);border-radius:11px;
         padding:9px 11px;font-size:14px;font-family:inherit;outline:none;min-width:0}
-  select,input{max-width:58%}
-  textarea{width:100%;min-height:70px;resize:vertical;margin-top:8px}
-  .switch-row{min-height:44px;color:var(--dim);font-size:13.5px;cursor:pointer}
-  .sw{position:relative;width:46px;height:26px;flex:0 0 auto;cursor:pointer}
+  select:focus-visible,input:focus-visible,textarea:focus-visible,.btn:focus-visible,.sw input:focus-visible+i{
+        outline:2px solid var(--accent);outline-offset:2px}
+  textarea{width:100%;min-height:68px;resize:vertical;margin-top:8px;line-height:1.5}
+  .switch-row{cursor:pointer;min-height:44px;color:var(--txt);font-size:14px}
+  .switch-row small{display:block;color:var(--dim);font-size:11.5px;line-height:1.4}
+  .sw{position:relative;width:46px;height:26px;flex:0 0 auto}
   .sw input{position:absolute;inset:0;width:100%;height:100%;max-width:none;padding:0;margin:0;opacity:0;cursor:pointer;z-index:2}
-  .sw input:focus-visible+i{outline:2px solid var(--txt);outline-offset:3px}
-  #saveResult{grid-column:1/-1;margin:0}
-  #saveResult:empty{display:none}
-  .sw i{position:absolute;inset:0;background:#2c3240;border-radius:99px;transition:.2s;pointer-events:none}
-  .sw i:before{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;background:#9aa3b5;border-radius:50%;transition:.2s}
-  .sw input:checked+i{background:rgba(124,92,255,.35)}
+  .sw i{position:absolute;inset:0;background:#2c3240;border-radius:99px;transition:.18s;pointer-events:none}
+  .sw i:before{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;background:#9aa3b5;
+        border-radius:50%;transition:.18s}
+  .sw input:checked+i{background:var(--accent-soft)}
   .sw input:checked+i:before{transform:translateX(20px);background:var(--accent)}
-  .btns{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px}
-  button{border:0;border-radius:13px;padding:13px 10px;font-size:14.5px;font-weight:600;font-family:inherit;color:#fff;background:var(--card2);
-         border:1px solid var(--line);transition:.15s}
-  button:active{transform:scale(.98)}
-  button.primary{background:linear-gradient(135deg,#7c5cff,#a07bff);border-color:transparent}
-  button.ghost{background:transparent}
-  button.wide{grid-column:1/-1}
-  pre{background:#0b0d11;border:1px solid var(--line);border-radius:13px;padding:12px;margin:0;font-size:11.8px;line-height:1.5;
-      color:#9fb0c9;white-space:pre-wrap;word-break:break-all;max-height:260px;overflow:auto}
-  #probe{margin-top:8px;display:none;color:#8fb4ff}
-  .hint{color:var(--dim);font-size:11.5px;margin-top:6px}
-  #toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);background:#242a36;border:1px solid var(--line);
-         color:var(--txt);padding:11px 18px;border-radius:99px;font-size:13.5px;opacity:0;transition:.25s;pointer-events:none;z-index:9}
+  .actions{display:grid;gap:9px;margin-top:12px}
+  .actions.two{grid-template-columns:1fr 1fr}
+  .actions.three{grid-template-columns:repeat(3,1fr)}
+  .btn{border:1px solid var(--line);border-radius:13px;padding:12px 10px;font:600 14px/1.2 inherit;
+       color:var(--txt);background:var(--field);transition:transform .12s,opacity .12s}
+  .btn:active{transform:scale(.98)}
+  .btn:disabled{opacity:.55}
+  .btn.primary{background:linear-gradient(135deg,#7c5cff,#a07bff);border-color:transparent;color:#fff}
+  .btn.soft{background:var(--accent-soft);border-color:rgba(124,92,255,.45);color:#d6ccff}
+  .btn.ghost{background:transparent;color:var(--dim);font-weight:500}
+  .btn.danger{color:#ffb3be;background:rgba(255,93,115,.08);border-color:rgba(255,93,115,.28)}
+  .hint{color:var(--dim);font-size:11.5px;line-height:1.65;margin:10px 0 0}
+  .hint b{color:var(--txt);font-weight:600}
+  pre{background:#0a0c10;border:1px solid var(--line);border-radius:13px;padding:12px;margin:0;
+      font-size:11.8px;line-height:1.55;color:#9fb0c9;white-space:pre-wrap;word-break:break-all;
+      max-height:240px;overflow:auto}
+  #probe{display:none;margin-top:8px;color:#8fb4ff}
+  .log-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+  .log-head h2{margin:0}
+  .savebar{position:fixed;left:0;right:0;bottom:0;padding:10px 14px calc(10px + env(safe-area-inset-bottom));
+        background:linear-gradient(180deg,rgba(13,15,20,0),rgba(13,15,20,.94) 32%);backdrop-filter:blur(10px);z-index:8}
+  .savebar .btn{width:100%}
+  .save-note{max-width:640px;margin:0 auto 8px;text-align:center;font-size:12px;color:var(--dim);min-height:0}
+  .save-note:empty{display:none}
+  #toast{position:fixed;left:50%;bottom:96px;transform:translate(-50%,16px);max-width:88%;text-align:center;
+        background:#242a36;border:1px solid var(--line);color:var(--txt);padding:11px 18px;border-radius:99px;
+        font-size:13.5px;opacity:0;transition:.22s;pointer-events:none;z-index:9}
   #toast.on{opacity:1;transform:translate(-50%,0)}
-  .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:1px}
+  .dot{display:inline-block;width:7px;height:7px;border-radius:50%;flex:0 0 auto}
   .on-dot{background:var(--ok);box-shadow:0 0 8px var(--ok)}
   .off-dot{background:var(--err);box-shadow:0 0 8px var(--err)}
 </style>
 </head>
 <body>
 
-<h1>HMA 模板自动套用 <span class="badge" id="ver">v1.1.0</span></h1>
-<div class="sub">新装应用自动写入 Hide My Applist 作用域 · 配置改动 8 秒内生效</div>
-
-<div class="grid">
-  <div class="stat"><b id="sState">—</b><span>守护状态</span></div>
-  <div class="stat"><b id="sScoped">—</b><span>作用域条目</span></div>
-  <div class="stat"><b id="sInst">—</b><span>已装应用</span></div>
+<div class="top">
+  <div>
+    <h1>HMA 模板自动套用</h1>
+    <p class="sub">新装自动写入 · 卸载自动回收 · 8 秒内生效</p>
+  </div>
+  <span class="badge" id="ver">v1.2.0</span>
 </div>
 
-<div class="card">
-  <div class="row">
-    <label>隐藏模板</label>
-    <select id="tpl"></select>
+<section class="status">
+  <div class="status-head">
+    <span class="dot off-dot" id="dot"></span>
+    <b id="sState">—</b>
+    <button class="link" id="refresh" type="button">刷新</button>
   </div>
-  <div class="row">
-    <label>工作模式</label>
-    <select id="mode">
-      <option value="incremental">增量（只处理新装应用）</option>
-      <option value="full">全量（已装应用一并套用）</option>
-    </select>
+  <div class="metrics">
+    <div><b id="sApplist">—</b><span>黑名单</span></div>
+    <div><b id="sScoped">—</b><span>作用域</span></div>
+    <div><b id="sManaged">—</b><span>托管</span></div>
+    <div><b id="sInst">—</b><span>已装</span></div>
   </div>
-  <div class="row">
-    <label>轮询间隔（秒）</label>
-    <input id="interval" type="number" min="2" max="120" step="1" value="8">
-  </div>
-  <label class="row switch-row" for="enable">
-    <span>开启自动套用</span>
-    <span class="sw"><input id="enable" type="checkbox" role="switch"><i aria-hidden="true"></i></span>
-  </label>
-  <label class="row switch-row" for="notify">
-    <span>应用后发通知</span>
-    <span class="sw"><input id="notify" type="checkbox" role="switch"><i aria-hidden="true"></i></span>
-  </label>
-  <label class="row switch-row" for="shield">
-    <span>自动识别 root / LSP 应用</span>
-    <span class="sw"><input id="shield" type="checkbox" role="switch"><i aria-hidden="true"></i></span>
-  </label>
-  <div class="row" style="display:block">
-    <label>跳过名单（每行一个包名）</label>
-    <textarea id="skip" placeholder="com.tencent.mm&#10;com.eg.android.AlipayGphone"></textarea>
-  </div>
-  <div class="btns">
-    <button class="primary wide" id="save">保存设置</button>
-    <div id="saveResult" class="hint" role="status" aria-live="polite"></div>
-    <button id="shieldApply">识别并加入黑名单</button>
-    <button id="sync">立即同步</button>
-    <button id="full">一次性全量</button>
-    <button id="restart">重启守护</button>
-    <button id="start">启动守护</button>
-    <button id="stop">停止守护</button>
-    <button class="ghost" id="baseline">重建基线</button>
-    <button class="ghost" id="diagBtn">接口自检</button>
-    <button class="ghost wide" id="refresh">刷新状态与日志</button>
-  </div>
-  <div class="hint">模板条目 <b id="sApplist">—</b> · 基线 <b id="sBase">—</b> · 保护名单 <b id="sProt">—</b> 项 · 配置 <code>/data/adb/hma_autoapply/config.sh</code></div>
-</div>
+</section>
 
-<div class="card">
-  <div class="row" style="border:0;padding-bottom:2px">
-    <label>运行日志</label>
-    <span class="sub" id="logTime"></span>
-  </div>
-  <pre id="log">加载中…</pre>
-  <pre id="probe"></pre>
-</div>
+<main>
+  <section class="card">
+    <h2>识别与黑名单</h2>
+    <label class="row switch-row" for="shield">
+      <span>自动识别 root / LSP 应用<small>命中后写入当前模板黑名单</small></span>
+      <span class="sw"><input id="shield" type="checkbox" role="switch"><i aria-hidden="true"></i></span>
+    </label>
+    <label class="row switch-row" for="shieldDeep">
+      <span>深度检查 APK<small>读 Xposed 声明与授权权限，新装时更准</small></span>
+      <span class="sw"><input id="shieldDeep" type="checkbox" role="switch"><i aria-hidden="true"></i></span>
+    </label>
+    <label class="row switch-row" for="shieldPrune">
+      <span>卸载后自动清理<small>把已卸载条目移出模板与作用域</small></span>
+      <span class="sw"><input id="shieldPrune" type="checkbox" role="switch"><i aria-hidden="true"></i></span>
+    </label>
+    <div class="actions two">
+      <button class="btn" id="shieldScan" type="button">扫描</button>
+      <button class="btn soft" id="shieldApply" type="button">写入黑名单</button>
+    </div>
+    <button class="btn ghost" id="shieldPruneBtn" type="button" style="width:100%;margin-top:9px">立即清理失效条目</button>
+    <p class="hint">扫描只读；深度扫描全量第三方应用约 20 秒。清理只移除「曾在本机安装过」或本模块写入的条目，预置名单里从未安装的包会保留。</p>
+  </section>
 
+  <section class="card">
+    <h2>套用规则</h2>
+    <div class="row">
+      <label for="tpl">隐藏模板</label>
+      <select id="tpl"></select>
+    </div>
+    <div class="row">
+      <label for="mode">工作模式</label>
+      <select id="mode">
+        <option value="incremental">增量（只处理新装）</option>
+        <option value="full">全量（已装一并套用）</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="interval">轮询间隔（秒）</label>
+      <input id="interval" type="number" min="2" max="120" step="1" value="8">
+    </div>
+    <label class="row switch-row" for="enable">
+      <span>开启自动套用<small>关闭后守护只保留状态，不写入配置</small></span>
+      <span class="sw"><input id="enable" type="checkbox" role="switch"><i aria-hidden="true"></i></span>
+    </label>
+    <label class="row switch-row" for="notify">
+      <span>应用后发通知<small>每批写入完成后提示一次</small></span>
+      <span class="sw"><input id="notify" type="checkbox" role="switch"><i aria-hidden="true"></i></span>
+    </label>
+    <div class="row" style="display:block">
+      <label for="skip">跳过名单（每行一个包名）</label>
+      <textarea id="skip" spellcheck="false" placeholder="com.tencent.mm&#10;com.eg.android.AlipayGphone"></textarea>
+    </div>
+    <p class="hint">基线 <b id="sBase">—</b> 个包 · 保护名单 <b id="sProt">—</b> 项 · 配置 <code>/data/adb/hma_autoapply/config.sh</code></p>
+  </section>
+
+  <section class="card">
+    <h2>守护进程</h2>
+    <div class="actions three">
+      <button class="btn" id="start" type="button">启动</button>
+      <button class="btn" id="restart" type="button">重启</button>
+      <button class="btn danger" id="stop" type="button">停止</button>
+    </div>
+    <h2 style="margin-top:18px">同步与维护</h2>
+    <div class="actions three">
+      <button class="btn" id="sync" type="button">立即同步</button>
+      <button class="btn" id="full" type="button">全量一次</button>
+      <button class="btn ghost" id="baseline" type="button">重建基线</button>
+    </div>
+    <button class="btn ghost" id="diagBtn" type="button" style="width:100%;margin-top:9px">接口自检</button>
+    <p class="hint">重建基线会把当前已装应用都当作老应用，之后只处理新装；全量一次会扫描全部已装应用，耗时更长。</p>
+  </section>
+
+  <section class="card">
+    <div class="log-head">
+      <h2>运行日志</h2>
+      <span class="hint" id="logTime" style="margin:0"></span>
+    </div>
+    <pre id="log">加载中…</pre>
+    <pre id="probe"></pre>
+  </section>
+</main>
+
+<div class="savebar">
+  <div id="saveResult" class="save-note" role="status" aria-live="polite"></div>
+  <button class="btn primary" id="save" type="button">保存设置</button>
+</div>
 <div id="toast"></div>
 
 <script src="status.js"></script>
 <script>
 var BIN = '/data/adb/modules/hma_autoapply/bin/hma-autoapply';
 var STATE = null;
-var fields = {tpl: 'template', mode: 'mode', interval: 'interval', enable: 'enable', notify: 'notify', shield: 'shield', skip: 'skip'};
+var fields = {tpl: 'template', mode: 'mode', interval: 'interval', enable: 'enable', notify: 'notify',
+  shield: 'shield', shieldDeep: 'shield_deep', shieldPrune: 'shield_prune', skip: 'skip'};
+var switches = {'enable': 1, 'notify': 1, 'shield': 1, 'shieldDeep': 1, 'shieldPrune': 1};
 var edited = new Set();
 var saving = false;
 var generation = 0;
@@ -143,7 +213,7 @@ function toast(msg) {
   var t = $('toast');
   t.textContent = msg;
   t.className = 'on';
-  setTimeout(function () { t.className = ''; }, 2400);
+  setTimeout(function () { t.className = ''; }, 2600);
 }
 
 function short(s) {
@@ -158,18 +228,19 @@ function bridgeReady() {
 function render(st) {
   STATE = st;
   $('ver').textContent = 'v' + st.version;
-  $('sState').innerHTML = '<span class="dot ' + (st.running ? 'on-dot' : 'off-dot') + '"></span>' +
-    (st.running ? '运行' : '停止');
+  $('sState').textContent = st.running ? ('运行中 · ' + st.pid) : '已停止';
+  $('dot').className = 'dot ' + (st.running ? 'on-dot' : 'off-dot');
   $('sScoped').textContent = st.scoped;
   $('sInst').textContent = st.installed;
   $('sApplist').textContent = st.applist;
+  $('sManaged').textContent = st.managed == null ? '—' : st.managed;
   $('sBase').textContent = st.baseline;
   $('sProt').textContent = String(st.protect || '').split(' ').filter(Boolean).length;
   // 状态卡持续更新；已编辑的控件由用户持有，刷新不能撤销草稿。
   if (!edited.has('interval')) $('interval').value = st.interval;
-  if (!edited.has('enable')) $('enable').checked = String(st.enable) === '1';
-  if (!edited.has('notify')) $('notify').checked = String(st.notify) === '1';
-  if (!edited.has('shield')) $('shield').checked = String(st.shield) === '1';
+  Object.keys(switches).forEach(function (id) {
+    if (!edited.has(id)) $(id).checked = String(st[fields[id]]) === '1';
+  });
   if (!edited.has('mode')) $('mode').value = st.mode;
   if (!edited.has('skip')) $('skip').value = String(st.skip || '').trim().split(/\s+/).filter(Boolean).join('\n');
   if (edited.has('tpl')) return;
@@ -273,7 +344,7 @@ async function diag() {
 
 function formValue(id, st) {
   var el = $(id);
-  if (id === 'enable' || id === 'notify' || id === 'shield') return el.checked ? '1' : '0';
+  if (switches[id]) return el.checked ? '1' : '0';
   var value = el.value.trim();
   if (id === 'interval' && (!/^\d+$/.test(value) || +value < 2 || +value > 120)) throw new Error('轮询间隔须为 2–120 秒的整数');
   if (id === 'interval') return String(+value);
@@ -327,28 +398,31 @@ Object.keys(fields).forEach(function (id) {
   $(id).addEventListener('input', mark);
 });
 $('save').onclick = save;
-var actions = {sync:['once'], full:['once', '--full'], start:['start'], stop:['stop'], restart:['restart'], baseline:['baseline', 'reset']};
-Object.keys(actions).forEach(function (id) {
-  $(id).onclick = async function () {
-    var button = $(id);
-    button.disabled = true;
-    try { toast((await cli(actions[id], 120000)).trim() || '操作已返回'); }
-    catch (err) { toast('操作未确认：' + short(err.message)); }
-    finally { button.disabled = false; }
-    loadStatus();
-  };
-});
-$('shieldApply').onclick = async function () {
-  var button = $('shieldApply');
+
+var shieldArgs = function (sub) {
+  var args = ['shield', sub];
+  if (STATE && String(STATE.shield_deep) === '1') args.push('--deep');
+  return args;
+};
+async function runButton(button, args, timeout) {
   button.disabled = true;
   try {
-    var out = (await cli(['shield', 'apply'], 180000)).trim();
+    var out = (await cli(args, timeout)).trim();
     var lines = out.split(/\r?\n/).filter(Boolean);
-    toast(lines.slice(-2).join(' · ') || '识别完成');
-  } catch (err) { toast('识别未确认：' + short(err.message)); }
+    toast(lines.slice(-2).join(' · ') || '操作已返回');
+    loadLog();
+  } catch (err) { toast('操作未确认：' + short(err.message)); }
   finally { button.disabled = false; }
   loadStatus();
-};
+}
+
+var actions = {sync:['once'], full:['once', '--full'], start:['start'], stop:['stop'], restart:['restart'], baseline:['baseline', 'reset']};
+Object.keys(actions).forEach(function (id) {
+  $(id).onclick = function () { runButton($(id), actions[id], 120000); };
+});
+$('shieldScan').onclick = function () { runButton($('shieldScan'), shieldArgs('scan'), 180000); };
+$('shieldApply').onclick = function () { runButton($('shieldApply'), shieldArgs('apply'), 180000); };
+$('shieldPruneBtn').onclick = function () { runButton($('shieldPruneBtn'), ['shield', 'prune'], 120000); };
 $('diagBtn').onclick = diag;
 $('refresh').onclick = function () { loadStatus(); loadLog(); };
 

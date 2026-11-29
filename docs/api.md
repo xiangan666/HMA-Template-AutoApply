@@ -58,6 +58,8 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 | --- | --- | --- |
 | `version` | string | CLI 版本，如 `1.1.0` |
 | `shield` | number | 自动识别开关（1 / 0） |
+| `shield_prune` | number | 卸载后自动回收开关（1 / 0） |
+| `managed` | number | 托管清单条目数（模板中由本模块写入的包） |
 | `running` | bool | 守护进程是否存活（`pid` 文件 + `kill -0` 双重判断） |
 | `pid` | number | 守护进程 pid，未运行为 `0` |
 | `enable` | number | `ENABLE` 配置值，`1` 开启 |
@@ -76,7 +78,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 示例：
 
 ```json
-{"version":"1.1.0","running":true,"pid":3501,"enable":1,"mode":"incremental","template":"yh黑名单","interval":8,"notify":0,"shield":1,"skip":"","installed":650,"scoped":89,"applist":196,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
+{"version":"1.2.0","running":true,"pid":3501,"enable":1,"mode":"incremental","template":"yh黑名单","interval":8,"notify":0,"shield":1,"shield_prune":1,"managed":16,"skip":"","installed":650,"scoped":89,"applist":196,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
 ```
 
 字段值直接拼接自 Shell 变量，模板名或跳过名单中含 `"` 会破坏 JSON 合法性；模板名建议不含双引号与反斜杠。
@@ -124,6 +126,9 @@ su -c "hma-autoapply templates --json"  # ["yh黑名单","工作资料"]
 | `interval` | 2–120 | 下一轮生效（守护每轮重读配置），不做范围校验 |
 | `enable` | `0`/`1` | `0` 时守护空转，不再写配置 |
 | `notify` | `0`/`1` | 批量套用后发系统通知 |
+| `shield` | `0`/`1` | 新装 root/LSP 类应用自动写入模板黑名单 |
+| `shield_deep` | `0`/`1` | 新装时追加 APK 结构与授权权限判定 |
+| `shield_prune` | `0`/`1` | 卸载后自动回收模板与作用域条目（默认 1） |
 | `skip` | 空格分隔包名 | 永不自动套用 |
 | `mode` | `incremental`/`full` | `full` 时每轮都按全量处理，需谨慎 |
 
@@ -134,7 +139,7 @@ su -c "hma-autoapply get mode"
 su -c "hma-autoapply config"       # 打印全部键值（含 PROTECT_PKGS）
 ```
 
-未知键返回 `可设置项: template|interval|enable|notify|skip|mode`。
+未知键返回 `可设置项: template|interval|enable|notify|shield|shield_deep|shield_prune|skip|mode`。
 
 ### 1.7 apply / unapply
 
@@ -205,6 +210,7 @@ su -c "hma-autoapply shield list"            # 当前模板黑名单中的 root/
 su -c "hma-autoapply shield scan"            # 只读扫描已装应用
 su -c "hma-autoapply shield scan --deep"     # 加查 APK 的 Xposed 声明与授权权限
 su -c "hma-autoapply shield apply --deep"    # 扫描并写入当前模板 appList
+su -c "hma-autoapply shield prune"           # 回收已卸载应用的残留条目
 ```
 
 判定分三层：
@@ -217,6 +223,8 @@ su -c "hma-autoapply shield apply --deep"    # 扫描并写入当前模板 appLi
 
 `--weak` 额外把仅引用 `XposedBridge` 的 dex 判为 `lsp?`，默认只展示不写入。写入只追加到当前模板的 `appList`，不修改 `scope`，也不改变保护名单。
 
+回收方向与写入相反：`tpl_add_apps` / `add_entry` 在成功落盘后把包名记入 `managed.txt` / `managed.scope.txt`；守护每轮把当前安装集并入 `seen.txt`，作为「这台设备装过什么」的历史。`SHIELD_PRUNE=1` 时，`shield apply` 与守护每轮同步都会调用回收流程，把「已不在 `pm list packages` 中、但托管清单或 `seen.txt` 有记录」的包从模板移除；作用域只回收本模块写入的条目。预置在黑名单、从未安装的包不会被当成卸载处理。守护发现卸载时写日志 `prune: 模板 -N 作用域 -M`。
+
 成功输出示例：
 
 ```text
@@ -225,7 +233,20 @@ su -c "hma-autoapply shield apply --deep"    # 扫描并写入当前模板 appLi
   virt  com.vmos.pro                                  name
   tool  moe.shizuku.privileged.api                    name
 已写入黑名单: com.example.mod
+已清理 1 条模板条目、0 条作用域条目：com.example.gone
 模板「yh黑名单」条目: 197 条
+```
+
+清理命令的独立输出：
+
+```text
+已清理 2 条模板条目、1 条作用域条目：com.example.mod org.lsposed.lspatch
+```
+
+没有可清理项时输出：
+
+```text
+没有需要清理的条目（模板 196 条 / 作用域 90 条）
 ```
 
 ## 2. 配置文件 `config.sh`
@@ -240,6 +261,7 @@ INTERVAL=8
 NOTIFY=0
 SHIELD=1
 SHIELD_DEEP=0
+SHIELD_PRUNE=1
 MODE=incremental
 SKIP_PKGS=""
 PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
@@ -269,7 +291,11 @@ PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 | 保存间隔 | `set interval <秒>` |
 | 开关 / 通知 | `set enable <0|1>` / `set notify <0|1>` |
 | 自动识别开关 | `set shield <0|1>` |
-| 识别并加入黑名单 | `shield apply` |
+| 深度检查开关 | `set shield_deep <0|1>` |
+| 卸载后自动清理开关 | `set shield_prune <0|1>` |
+| 识别并加入黑名单 | `shield apply`（保存的深度开关为 1 时追加 `--deep`） |
+| 扫描 | `shield scan` 或 `shield scan --deep` |
+| 立即清理失效条目 | `shield prune` |
 | 保存跳过名单 | `set skip "<包名...>"` |
 | 立即同步 | `once` |
 | 全量同步 | `once --full` |
@@ -280,7 +306,7 @@ PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 
 ## 4. 退出码与错误处理
 
-`set notify`、`set shield`、`set shield_deep` 仅接受 `0` 或 `1`，非法值退出码 2，配置写入失败退出码 1。多数既有分支仍以 0 结束，因此 WebUI 以保存后的实时配置读回作为最终确认。脚本内的失败路径：
+`set notify`、`set shield`、`set shield_deep`、`set shield_prune` 仅接受 `0` 或 `1`，非法值退出码 2，配置写入失败退出码 1。多数既有分支仍以 0 结束，因此 WebUI 以保存后的实时配置读回作为最终确认。脚本内的失败路径：
 
 | 场景 | 表现 |
 | --- | --- |
@@ -289,6 +315,8 @@ PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 | hook 配置不可写 | 该份跳过并继续下一份，应用配置本身已写入 |
 | 守护进程未运行 | `status` 显示 `已停止`；`start` 重新拉起 |
 | 模板名不存在 | 写入仍会执行，但 HMA 侧无对应模板可用；用 `templates` 核对名称 |
+| 回收时条目未减少 | 日志 `shield: 模板删除后条目未减少`，配置保持删除前内容 |
+| 配置非单行 JSON | `shield` 写入与删除都跳过，日志 `配置不是单行 JSON` |
 
 脚本不使用 `set -e`，单条 `sed`/`chown` 失败不会中断整轮同步。
 
@@ -305,5 +333,8 @@ PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 | `/data/user/0/com.tsng.hidemyapplist/files/config.json` | `u0_a353:u0_a353` | `0600` | HMA 应用配置，inode 保持不变 |
 | `/data/misc/systemkeys/hide_my_applist_*/config.json` | `system:system` | `0600` | hook 配置，内容与应用配置一致 |
 | `/data/adb/hma_autoapply/config.sh` | `root:root` | 默认 | 模块配置 |
+| `/data/adb/hma_autoapply/managed.txt` | `root:root` | 默认 | 托管清单：本模块写入模板 `appList` 的包名，回收时据此匹配 |
+| `/data/adb/hma_autoapply/managed.scope.txt` | `root:root` | 默认 | 托管清单：本模块写入 `scope` 的包名 |
+| `/data/adb/hma_autoapply/seen.txt` | `root:root` | 默认 | 曾安装过的包名历史，用于区分「卸载」与「从未安装」 |
 | `/data/adb/hma_autoapply/log.txt` | `root:root` | 默认 | 运行日志 |
 | `/data/adb/modules/hma_autoapply/webroot/status.js` | `root:root` | `0644` | 状态快照，WebView 可读 |
