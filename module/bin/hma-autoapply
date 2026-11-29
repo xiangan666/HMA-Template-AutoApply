@@ -1,9 +1,9 @@
 #!/system/bin/sh
 # ============================================================
-# hma-autoapply 1.0.6
+# hma-autoapply 1.0.7
 # 新装应用自动套用 Hide My Applist 模板（KernelSU 模块）
 # ------------------------------------------------------------
-# 1.0.6：修复 WebUI 开关无法点击、刷新覆盖未保存设置；其余同 1.0.5。
+# 1.0.7：为通知开关的点击与保存修复单独升版，运行逻辑沿用 1.0.6。
 # 1.0.1 起的安全策略：
 #   - 默认 MODE=incremental：只处理「基线之后新装」的应用，
 #     装机那一刻已有的应用一律跳过，避免把启动器/系统组件卷进去；
@@ -21,7 +21,7 @@
 #   hma-autoapply use-template <名> | baseline [reset] | protect [list|add|del]
 #   hma-autoapply log [n] | version
 # ============================================================
-VERSION="1.0.6"
+VERSION="1.0.7"
 DATA="/data/adb/hma_autoapply"
 CONF="$DATA/config.sh"
 LOGF="$DATA/log.txt"

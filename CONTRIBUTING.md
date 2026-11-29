@@ -10,6 +10,7 @@
 | Python | 3.8+，仅标准库（`tools/` 下脚本） |
 | 打包 | `zipfile` 标准库，无需 `zip` 命令 |
 | Git | 2.x，提交信息遵循 Conventional Commits |
+| Node.js | 20+，用于 WebUI 回归；设备运行无需 Node.js |
 | 真机 | KernelSU + HMA 3.8.x，用于安装与行为验证 |
 
 Android 设备上可直接用 proot 发行版开发；本仓库的构建与校验不依赖设备。
@@ -30,13 +31,14 @@ Android 设备上可直接用 proot 发行版开发；本仓库的构建与校�
 1. 从最新提交开分支：`feat/<主题>`、`fix/<主题>`、`docs/<主题>`；
 2. 修改代码与对应文档（行为变更必须同时改 `docs/api.md`，部署或运维影响改 `docs/deployment.md` / `docs/troubleshooting.md`）；
 3. 递增版本：兼容修复升 PATCH，新增功能升 MINOR，不兼容变更升 MAJOR；同时更新 `VERSION`、`module/module.prop`（`version` + `versionCode`）、`module/bin/hma-autoapply` 的 `VERSION=`、`module/webroot/index.html` 徽章、`CHANGELOG.md`；
-4. 运行校验与打包：
+4. 运行回归与打包，按[构建说明](docs/deployment.md#2-构建)更新摘要后校验：
 
 ```sh
 node --test tests/webui-notify.test.cjs  # Node.js 20+，隔离测试，不调用设备 shell
-python3 tools/verify.py
 python3 tools/build_zip.py
-cd dist && sha256sum -c SHA256SUMS
+# 更新 dist/SHA256SUMS，之后执行：
+python3 tools/verify.py
+(cd dist && sha256sum -c SHA256SUMS)
 ```
 
 5. 真机验证（至少一次覆盖安装、一次重启）：

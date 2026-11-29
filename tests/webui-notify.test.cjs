@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const vm = require('node:vm');
+const version = readFileSync(join(__dirname, '../VERSION'), 'utf8').trim();
 const html = readFileSync(join(__dirname, '../module/webroot/index.html'), 'utf8');
 const code = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
 
@@ -17,7 +18,7 @@ function page(opts = {}) {
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id);
   }
-  const data = {version:'1.0.6', running:false, pid:0, enable:1, notify:0, mode:'incremental',
+  const data = {version, running:false, pid:0, enable:1, notify:0, mode:'incremental',
     template:'示例', templates:['示例'], interval:8, skip:'', protect:'', installed:2, scoped:1, baseline:2, applist:1};
   const calls = [], names = [];
   const ctx = {document:{getElementById:el, createElement:element, body:element()},

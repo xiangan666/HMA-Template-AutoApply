@@ -32,7 +32,7 @@ hma-autoapply version
 输出人类可读的状态块：
 
 ```
-模块版本: 1.0.6
+模块版本: 1.0.7
 守护状态: 运行中 pid=3501
 开关    : ENABLE=1
 工作模式: incremental（只处理基线之后新装的应用）
@@ -56,7 +56,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `version` | string | CLI 版本，如 `1.0.6` |
+| `version` | string | CLI 版本，如 `1.0.7` |
 | `running` | bool | 守护进程是否存活（`pid` 文件 + `kill -0` 双重判断） |
 | `pid` | number | 守护进程 pid，未运行为 `0` |
 | `enable` | number | `ENABLE` 配置值，`1` 开启 |
@@ -75,7 +75,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 示例：
 
 ```json
-{"version":"1.0.6","running":true,"pid":3501,"enable":1,"mode":"incremental","template":"yh黑名单","interval":8,"notify":0,"skip":"","installed":650,"scoped":89,"applist":196,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
+{"version":"1.0.7","running":true,"pid":3501,"enable":1,"mode":"incremental","template":"yh黑名单","interval":8,"notify":0,"skip":"","installed":650,"scoped":89,"applist":196,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
 ```
 
 字段值直接拼接自 Shell 变量，模板名或跳过名单中含 `"` 会破坏 JSON 合法性；模板名建议不含双引号与反斜杠。
@@ -192,7 +192,7 @@ su -c "hma-autoapply publish"
 
 ```sh
 su -c "hma-autoapply log 80"   # 等价 tail -n 80 /data/adb/hma_autoapply/log.txt
-su -c "hma-autoapply version"  # 1.0.6
+su -c "hma-autoapply version"  # 1.0.7
 ```
 
 `log` 缺省 40 行。日志格式：`YYYY-MM-DD HH:MM:SS <动作> <细节>`，动作包括 `daemon start`、`daemon exit`、`baseline init`、`sync +N`、`add:`、`del:`、`publish:`、`template:`、`stop`。

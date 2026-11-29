@@ -99,7 +99,7 @@ su -c 'ls -l /data/adb/modules/hma_autoapply/webroot/status.js'
 
 **原因**：徽章为静态占位，正常由 JS 用 `status.version` 覆盖；脚本未执行时保留占位值。
 
-**处理**：先按第 3 节处理；确认 `status.js` 中 `"version":"1.0.6"` 后强制停止管理器再打开。也可直接查看 `hma-autoapply version` 判断真实版本，徽章不代表安装版本。
+**处理**：先按第 3 节处理；确认 `status.js` 中 `"version":"1.0.7"` 后强制停止管理器再打开。也可直接查看 `hma-autoapply version` 判断真实版本，徽章不代表安装版本。
 
 ## 5. 通知开关能点，重新打开却是关的
 

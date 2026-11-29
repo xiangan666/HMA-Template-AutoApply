@@ -1,6 +1,6 @@
 id=hma_autoapply
 name=HMA 模板自动套用
-version=v1.0.6
-versionCode=10006
+version=v1.0.7
+versionCode=10007
 author=相安
 description=新装应用自动套用 Hide My Applist 模板。WebUI 支持触碰开关、保留未保存的选择，保存后从模块读回确认。默认增量模式。
