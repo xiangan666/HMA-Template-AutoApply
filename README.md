@@ -19,7 +19,7 @@ HMA 3.8.x 只能逐个应用手动勾选模板，配置结构里只有 `scope`�
 | 可调参数 | 轮询间隔 2–120 秒、开关、通知、跳过名单 |
 | 通知设置 | 点「应用后发通知」整行切换，再点「保存设置」。界面从模块读回后才提示「已保存」；只有实际套用新应用才发通知 |
 | root/LSP 识别 | 包名库、APK 的 Xposed 声明与授权权限三层判定，新装即写入当前模板黑名单；`shield scan` 可随时复查 |
-| 卸载回收 | 守护发现应用被卸载后，自动把它的模板与作用域条目移出；`shield prune` 可随时手动清理 |
+| 失效条目回收 | 不在当前安装列表的条目（含预置但从未安装的）自动移出模板与作用域；`shield prune` 可随时手动清理 |
 | 可观测 | `status` / `status --json` / `log`，WebUI 读取守护进程写出的静态状态快照 |
 | 安全写回 | `cat >` 覆盖保持 inode，属主 `u0_a353:u0_a353`、`0600`、SELinux 上下文不变 |
 
@@ -79,7 +79,7 @@ hma-autoapply set notify 1             # 批量套用后发通知
 hma-autoapply set skip "com.a com.b"   # 跳过名单
 hma-autoapply protect [list|add|del]   # 保护名单（永不写入作用域）
 hma-autoapply shield [list|scan|apply|prune] [--deep|--weak]  # 识别 root/LSP 应用、写入或清理黑名单
-hma-autoapply set shield_prune 1       # 卸载后自动回收条目（默认开启）
+hma-autoapply set shield_prune 1       # 自动回收失效条目（默认开启）
 hma-autoapply baseline [reset]         # 查看 / 重建基线
 hma-autoapply apply <pkg> | unapply <pkg>
 hma-autoapply publish                  # 应用配置同步到 hook 配置

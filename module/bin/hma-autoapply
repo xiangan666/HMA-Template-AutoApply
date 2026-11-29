@@ -1,10 +1,11 @@
 #!/system/bin/sh
 # ============================================================
-# hma-autoapply 1.2.1
+# hma-autoapply 1.2.2
 # 新装应用自动套用 Hide My Applist 模板（KernelSU 模块）
 # ------------------------------------------------------------
 # 1.2.0：卸载应用后自动回收模板与作用域条目，并重做 WebUI 操作区。
 # 1.2.1：补齐 status 字段、把回收改为单次 awk，修复 WebUI 保存与清理卡顿。
+# 1.2.2：回收判据改为「不在当前安装列表即清理」，预置但从未安装的条目一并回收。
 # 1.1.0：新增 root / LSPosed 应用识别，新装即写入当前模板黑名单。
 # 1.0.1 起的安全策略：
 #   - 默认 MODE=incremental：只处理「基线之后新装」的应用，
@@ -24,7 +25,7 @@
 #   hma-autoapply use-template <名> | baseline [reset] | protect [list|add|del]
 #   hma-autoapply log [n] | version
 # ============================================================
-VERSION="1.2.1"
+VERSION="1.2.2"
 # ------------------------------------------------------------
 # root / LSPosed 识别：命中项写入当前模板的 appList（黑名单），
 # 不写入 scope，也不对它们套用模板。
@@ -134,8 +135,8 @@ is_system_pkg() { grep -qx "$1" "$DATA/system.txt" 2>/dev/null; }
 is_protected() { case " $PROTECT_PKGS " in *" $1 "*) return 0 ;; esac; return 1; }
 is_skipped() { case " $SKIP_PKGS " in *" $1 "*) return 0 ;; esac; return 1; }
 
-# 本模块写入过的包：模板与作用域各记一份，卸载后据此精确回收。
-# 配合 seen.txt（曾安装记录），预置名单里从未安装的包不会被误删。
+# 本模块写入过的包：模板与作用域各记一份，便于审计和手工回退。
+# 回收判据只看当前安装列表，与是否曾安装无关。
 list_add() {
     [ -n "$2" ] || return 0
     printf '%s\n' "$2" >> "$1" 2>/dev/null || return 0
@@ -151,22 +152,13 @@ list_del() {
 list_has() {
     grep -qxF "$2" "$1" 2>/dev/null
 }
-in_managed() {
-    list_has "$DATA/managed.txt" "$1"
-}
-in_scope_managed() {
-    list_has "$DATA/managed.scope.txt" "$1"
-}
-# 曾出现过的安装记录：只有「装过又消失」的包才算卸载，
-# 预置在黑名单里、从未安装的条目保持原样。
+# 安装历史：每轮把当前安装列表并入，供事后排查用；
+# 不参与回收判定，回收以当前是否安装为准。
 seen_merge() {
     [ -f "$1" ] || return 0
     cat "$DATA/seen.txt" "$1" 2>/dev/null | grep -v '^$' | sort -u > "$DATA/.seen.tmp" 2>/dev/null || return 0
     mv -f "$DATA/.seen.tmp" "$DATA/seen.txt" 2>/dev/null
     return 0
-}
-seen_has() {
-    list_has "$DATA/seen.txt" "$1"
 }
 
 is_running() { [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; }
@@ -192,17 +184,41 @@ add_entry() {
     return 0
 }
 
-del_entry() {
-    dp="$1"
-    sed "s|\"$dp\":{[^}]*},||; s|,\"$dp\":{[^}]*}||; s|\"$dp\":{[^}]*},||" "$CFG" > "$DATA/.tmp.json" 2>/dev/null
+# 从作用域批量删除包名：一次重写配置、一次 publish。
+#   $1 名单文件（每行一个包名）
+# 逐条重写会每条触发一次 hook 配置同步，几十条就能拖到十几秒。
+del_entries() {
+    de_file="$1"
+    [ -s "$de_file" ] || return 1
+    set --
+    while IFS= read -r de_pkg; do
+        [ -n "$de_pkg" ] || continue
+        set -- "$@" -e "s|\"$de_pkg\":{[^}]*},||" -e "s|,\"$de_pkg\":{[^}]*}||"
+    done < "$de_file"
+    [ "$#" -gt 0 ] || return 1
+    sed "$@" "$CFG" > "$DATA/.tmp.json" 2>/dev/null
     [ -s "$DATA/.tmp.json" ] || return 1
     cat "$DATA/.tmp.json" > "$CFG"
     chown u0_a353:u0_a353 "$CFG" 2>/dev/null
     chmod 600 "$CFG" 2>/dev/null
     publish_sys
-    list_del "$DATA/managed.scope.txt" "$dp"
-    log "del: $dp"
+    # 托管清单与日志都批量处理：逐条 grep/date 会为每个包名起进程。
+    if [ -s "$DATA/managed.scope.txt" ]; then
+        grep -vxF -f "$de_file" "$DATA/managed.scope.txt" > "$DATA/.ms.tmp" 2>/dev/null
+        mv -f "$DATA/.ms.tmp" "$DATA/managed.scope.txt" 2>/dev/null || rm -f "$DATA/.ms.tmp"
+    fi
+    de_ts=$(date '+%F %T')
+    while IFS= read -r de_pkg; do
+        [ -n "$de_pkg" ] || continue
+        printf '%s del: %s\n' "$de_ts" "$de_pkg" >> "$LOGF" 2>/dev/null
+    done < "$de_file"
     return 0
+}
+
+del_entry() {
+    [ -n "$1" ] || return 1
+    printf '%s\n' "$1" > "$DATA/.del.one"
+    del_entries "$DATA/.del.one"
 }
 
 # 识别单个包：输出 root|lsp|virt|tool，未命中返回 1
@@ -376,37 +392,38 @@ tpl_del_apps() {
     return 0
 }
 
-# 从模板与作用域回收已卸载的条目
+# 从模板与作用域回收未安装的条目
 #   $1 候选包名文件（每行一个）
-# 模板侧接受「本模块写入过」或「曾安装过」；作用域侧只回收本模块写入的条目。
-# 预置在名单里、从未安装的包不会被当作卸载处理。
+# 判据：包名不在当前安装列表即为失效，模板与作用域都删。
+# 预置在名单里、从未安装的条目同样算失效，不再保留。
 prune_pkgs() {
     pp_file="$1"
     [ -s "$pp_file" ] || return 0
+    # 守护与手动清理共用临时文件，互斥执行避免交错写出半截结果。
+    pp_lock="$DATA/.prune.lock"
+    if ! mkdir "$pp_lock" 2>/dev/null; then
+        log "prune: 已有回收在执行，跳过本轮"
+        return 3
+    fi
     installed_list > "$DATA/.prune.installed"
-    seen_merge "$DATA/.prune.installed"
     : > "$DATA/.prune.tpl"
     : > "$DATA/.prune.scope"
     # 一次性把名单读进 awk，避免对 200 多个候选逐个起 grep/sed
     tpl_applist_raw | tr ',' '\n' | sed 's/^"//; s/"$//' | grep -v '^$' > "$DATA/.prune.applist"
     scope_keys "$CFG" > "$DATA/.prune.scopekeys" 2>/dev/null || :
-    awk -v instf="$DATA/.prune.installed" -v seenf="$DATA/seen.txt" \
-        -v manf="$DATA/managed.txt" -v mansf="$DATA/managed.scope.txt" \
+    awk -v instf="$DATA/.prune.installed" \
         -v appf="$DATA/.prune.applist" -v scopef="$DATA/.prune.scopekeys" \
         -v tplout="$DATA/.prune.tpl" -v scopeout="$DATA/.prune.scope" '
         BEGIN {
             while ((getline l < instf) > 0) inst[l] = 1
-            while ((getline l < seenf) > 0) seen[l] = 1
-            while ((getline l < manf) > 0) man[l] = 1
-            while ((getline l < mansf) > 0) manscope[l] = 1
             while ((getline l < appf) > 0) inapp[l] = 1
             while ((getline l < scopef) > 0) insc[l] = 1
         }
         {
             p = $0
             if (p == "" || (p in inst)) next
-            if ((p in inapp) && ((p in man) || (p in seen))) print p > tplout
-            if ((p in insc) && (p in manscope)) print p > scopeout
+            if (p in inapp) print p > tplout
+            if (p in insc) print p > scopeout
         }' "$pp_file"
     pp_t=0; pp_s=0
     if [ -s "$DATA/.prune.tpl" ]; then
@@ -414,18 +431,17 @@ prune_pkgs() {
         while read -r pp_pkg; do list_del "$DATA/managed.txt" "$pp_pkg"; done < "$DATA/.prune.tpl"
     fi
     if [ -s "$DATA/.prune.scope" ]; then
-        while read -r pp_pkg; do
-            del_entry "$pp_pkg" && pp_s=$((pp_s + 1))
-        done < "$DATA/.prune.scope"
+        del_entries "$DATA/.prune.scope" && pp_s=$(wc -l < "$DATA/.prune.scope")
     fi
-    [ "$pp_t" -gt 0 ] || [ "$pp_s" -gt 0 ] || return 0
+    [ "$pp_t" -gt 0 ] || [ "$pp_s" -gt 0 ] || { rmdir "$pp_lock" 2>/dev/null; return 0; }
     log "prune: 模板 -$pp_t 作用域 -$pp_s"
     printf '已清理 %s 条模板条目、%s 条作用域条目：%s\n' \
         "$pp_t" "$pp_s" "$(tr '\n' ' ' < "$DATA/.prune.tpl")"
+    rmdir "$pp_lock" 2>/dev/null
     return 0
 }
 
-# 扫描当前配置，回收已卸载条目
+# 扫描当前配置，回收不在安装列表中的条目
 shield_prune() {
     resolve_cfg
     if [ ! -f "$CFG" ]; then
@@ -437,6 +453,11 @@ shield_prune() {
         scope_keys "$CFG"
     } | grep -v '^$' | sort -u > "$DATA/.prune.cand"
     sp_out=$(prune_pkgs "$DATA/.prune.cand")
+    sp_rc=$?
+    if [ "$sp_rc" = 3 ]; then
+        echo "已有回收任务在执行，稍后再试"
+        return 0
+    fi
     if [ -n "$sp_out" ]; then
         echo "$sp_out"
     else
@@ -613,7 +634,7 @@ sync_once() {
         pr_out=$(prune_pkgs "$DATA/.removed.raw")
         if [ -n "$pr_out" ]; then
             log "shield prune: $(tr '\n' ' ' < "$DATA/.removed.raw")"
-            notify "$(wc -l < "$DATA/.removed.raw") 个已卸载应用的条目已清理"
+            notify "$(wc -l < "$DATA/.removed.raw") 个不在安装列表的应用条目已清理"
             echo "$pr_out"
         fi
     fi
@@ -724,7 +745,7 @@ do_status() {
     echo "轮询间隔: ${INTERVAL}s"
     echo "通知提示: NOTIFY=$NOTIFY"
     echo "识别名单: SHIELD=$SHIELD / SHIELD_DEEP=$SHIELD_DEEP（root/LSP 类新装应用自动写入模板黑名单）"
-    echo "卸载回收: SHIELD_PRUNE=$SHIELD_PRUNE（已卸载条目自动移出模板与作用域，托管 $( [ -f "$DATA/managed.txt" ] && wc -l < "$DATA/managed.txt" || echo 0 ) 条）"
+    echo "条目回收: SHIELD_PRUNE=$SHIELD_PRUNE（不在安装列表的条目自动移出模板与作用域，托管 $( [ -f "$DATA/managed.txt" ] && wc -l < "$DATA/managed.txt" || echo 0 ) 条）"
     echo "跳过名单: ${SKIP_PKGS:-（空）}"
     echo "保护名单: $(echo $PROTECT_PKGS | wc -w) 个（桌面/SystemUI/设置/KSU/LSPosed/HMA 等）"
     echo "HMA 配置: $CFG"
@@ -873,7 +894,7 @@ case "$1" in
         echo "shield [list|scan|apply|prune] [--deep|--weak]"
         echo "  scan   只读识别 root/LSP 应用"
         echo "  apply  识别并写入当前模板黑名单"
-        echo "  prune  清理已卸载应用的残留条目"
+        echo "  prune  清理不在安装列表中的条目"
         echo "apply <pkg...> | unapply <pkg...> | use-template <名> | log [n]"
         ;;
 esac

@@ -89,7 +89,7 @@
     <h1>HMA 模板自动套用</h1>
     <p class="sub">新装自动写入 · 卸载自动回收 · 8 秒内生效</p>
   </div>
-  <span class="badge" id="ver">v1.2.1</span>
+  <span class="badge" id="ver">v1.2.2</span>
 </div>
 
 <section class="status">
@@ -118,7 +118,7 @@
       <span class="sw"><input id="shieldDeep" type="checkbox" role="switch"><i aria-hidden="true"></i></span>
     </label>
     <label class="row switch-row" for="shieldPrune">
-      <span>卸载后自动清理<small>把已卸载条目移出模板与作用域</small></span>
+      <span>自动清理失效条目<small>不在安装列表的条目移出模板与作用域</small></span>
       <span class="sw"><input id="shieldPrune" type="checkbox" role="switch"><i aria-hidden="true"></i></span>
     </label>
     <div class="actions two">
@@ -126,7 +126,7 @@
       <button class="btn soft" id="shieldApply" type="button">写入黑名单</button>
     </div>
     <button class="btn ghost" id="shieldPruneBtn" type="button" style="width:100%;margin-top:9px">立即清理失效条目</button>
-    <p class="hint">扫描只读；深度扫描全量第三方应用约 20 秒。清理只移除「曾在本机安装过」或本模块写入的条目，预置名单里从未安装的包会保留。</p>
+    <p class="hint">扫描只读；深度扫描全量第三方应用约 20 秒。清理移除所有不在当前安装列表中的条目，包括预置但从未安装的包。</p>
   </section>
 
   <section class="card">

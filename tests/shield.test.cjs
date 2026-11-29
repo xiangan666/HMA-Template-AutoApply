@@ -155,24 +155,23 @@ test('删除全部条目得到空数组；不存在的包不改写文件', () =>
   assert.equal(JSON.stringify(same), text);
 });
 
-function withPrune(json, { installed, managed = [], seen = [] }) {
+function withPrune(json, { installed }) {
   const dir = mkdtempSync(join(__dirname, '.tmp-'));
   try {
     const cfg = join(dir, 'config.json');
     require('node:fs').writeFileSync(cfg, json, 'utf8');
-    if (managed.length) require('node:fs').writeFileSync(join(dir, 'managed.txt'), managed.join('\n') + '\n');
-    if (seen.length) require('node:fs').writeFileSync(join(dir, 'seen.txt'), seen.join('\n') + '\n');
     const script = [
       'DATA="$1"', 'CFG="$2"', 'TEMPLATE="示例"',
       'SHIELD_ROOT="com.topjohnwu.magisk"', 'SHIELD_LSP=""', 'SHIELD_VIRT=""', 'SHIELD_TOOL=""',
       'log() { :; }', 'publish_sys() { :; }',
       'installed_list() { printf "%s\\n" ' + installed.join(' ') + '; }',
       block('scope_keys'), block('applist_count'), block('tpl_applist_raw'), block('tpl_applist_has'),
-      block('tpl_del_apps'), block('pkg_scoped'), block('del_entry'),
+      block('tpl_del_apps'), block('pkg_scoped'), block('del_entries'), block('del_entry'),
       block('list_add'), block('list_del'), block('list_has'),
-      block('in_managed'), block('in_scope_managed'), block('seen_merge'), block('seen_has'),
       block('prune_pkgs'),
-      "tpl_applist_raw | tr ',' '\\n' | sed 's/^\"//; s/\"$//' | grep -v '^$' | sort -u > \"$1/cand\"",
+      "tpl_applist_raw | tr ',' '\\n' | sed 's/^\"//; s/\"$//' | grep -v '^$' > \"$1/cand.tpl\"",
+      'scope_keys "$CFG" >> "$1/cand.tpl"',
+      'sort -u "$1/cand.tpl" > "$1/cand"',
       'prune_pkgs "$1/cand"',
       'cat "$CFG"',
     ].join('\n') + '\n';
@@ -183,26 +182,49 @@ function withPrune(json, { installed, managed = [], seen = [] }) {
   }
 }
 
-test('回收只处理确认装过或本模块写入的条目，预置名单保持原样', () => {
+test('不在安装列表的条目全部回收，包括从未安装的预置项', () => {
   const before = {
     templates: {
-      '示例': { isWhitelist: false, appList: ['com.tencent.mm', 'com.example.used', 'com.example.tool', 'com.topjohnwu.magisk'] },
+      '示例': { isWhitelist: false, appList: ['com.tencent.mm', 'com.example.used', 'com.topjohnwu.magisk'] },
     },
     scope: {},
   };
-  const after = withPrune(JSON.stringify(before), {
-    installed: ['com.tencent.mm'],
-    managed: ['com.example.tool'],
-    seen: ['com.tencent.mm', 'com.example.used'],
-  });
-  assert.deepEqual(after.templates['示例'].appList, ['com.tencent.mm', 'com.topjohnwu.magisk']);
+  const after = withPrune(JSON.stringify(before), { installed: ['com.tencent.mm'] });
+  assert.deepEqual(after.templates['示例'].appList, ['com.tencent.mm']);
 });
 
-test('从未安装的条目即使命中包名规则也不会被回收', () => {
+test('作用域回收未安装条目，保留仍安装的', () => {
   const before = {
-    templates: { '示例': { isWhitelist: false, appList: ['com.topjohnwu.magisk', 'com.example.never'] } },
-    scope: {},
+    templates: { '示例': { isWhitelist: false, appList: ['com.tencent.mm'] } },
+    scope: {
+      'com.tencent.mm': { isWhitelist: false },
+      'com.example.gone': { isWhitelist: false },
+    },
   };
-  const after = withPrune(JSON.stringify(before), { installed: ['com.tencent.mm'], seen: ['com.tencent.mm'] });
-  assert.deepEqual(after.templates['示例'].appList, ['com.topjohnwu.magisk', 'com.example.never']);
+  const after = withPrune(JSON.stringify(before), { installed: ['com.tencent.mm'] });
+  assert.deepEqual(Object.keys(after.scope), ['com.tencent.mm']);
+});
+test('批量删除作用域只同步一次 hook 配置', () => {
+  const dir = mkdtempSync(join(__dirname, '.tmp-'));
+  try {
+    const cfg = join(dir, 'config.json');
+    const scope = {};
+    for (const p of ['com.a', 'com.b', 'com.c', 'com.keep']) scope[p] = { isWhitelist: false };
+    require('node:fs').writeFileSync(cfg, JSON.stringify({ templates: {}, scope }), 'utf8');
+    const gone = join(dir, 'gone');
+    require('node:fs').writeFileSync(gone, ['com.a', 'com.b', 'com.c', ''].join('\n'), 'utf8');
+    const script = [
+      'DATA="$1"', 'CFG="$2"',
+      'log() { :; }',
+      'publish_sys() { printf "x\n" >> "$DATA/publish.log"; }',
+      block('list_del'), block('del_entries'),
+      'del_entries "$3"',
+    ].join('\n') + '\n';
+    execFileSync('sh', ['-c', script, 'sh', dir, cfg, gone]);
+    const after = JSON.parse(require('node:fs').readFileSync(cfg, 'utf8'));
+    assert.deepEqual(Object.keys(after.scope), ['com.keep']);
+    assert.equal(require('node:fs').readFileSync(join(dir, 'publish.log'), 'utf8').trim(), 'x');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

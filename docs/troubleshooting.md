@@ -200,7 +200,11 @@ su -c "hma-autoapply get shield_prune"   # 1：守护下一轮自动回收
 su -c "hma-autoapply shield prune"       # 立即回收一次
 ```
 
-回收范围：模板中「本模块写入过」或「`seen.txt` 记录过安装」的失效条目，作用域中本模块写入的条目。预置在黑名单、从未安装的包会保留。守护未运行、`SHIELD_PRUNE=0`，或应用在两次轮询之间装上又卸载时，自动回收不会发生，手动执行 `shield prune` 即可。
+回收范围：当前安装列表之外的全部条目，模板与作用域都清，预置在黑名单但从未安装的包同样算失效。守护未运行或 `SHIELD_PRUNE=0` 时不会自动回收，手动执行 `shield prune` 即可。清理前建议备份 HMA 配置：
+
+```sh
+su -c "cp /data/user/0/com.tsng.hidemyapplist/files/config.json /data/local/tmp/hma-config-backup.json"
+```
 
 模块自身的卸载（`uninstall.sh`）仍不改动 HMA 配置，这是有意为之：移除模块不应改变隐私配置。需要连同模块一起清空时，在卸载前执行 `unapply`。
 

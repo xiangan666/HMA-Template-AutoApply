@@ -59,7 +59,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 | `version` | string | CLI 版本，如 `1.1.0` |
 | `shield` | number | 自动识别开关（1 / 0） |
 | `shield_deep` | number | 新装时是否追加 APK 结构与权限判定（1 / 0） |
-| `shield_prune` | number | 卸载后自动回收开关（1 / 0） |
+| `shield_prune` | number | 失效条目自动回收开关（1 / 0） |
 | `managed` | number | 托管清单条目数（模板中由本模块写入的包） |
 | `running` | bool | 守护进程是否存活（`pid` 文件 + `kill -0` 双重判断） |
 | `pid` | number | 守护进程 pid，未运行为 `0` |
@@ -129,7 +129,7 @@ su -c "hma-autoapply templates --json"  # ["yh黑名单","工作资料"]
 | `notify` | `0`/`1` | 批量套用后发系统通知 |
 | `shield` | `0`/`1` | 新装 root/LSP 类应用自动写入模板黑名单 |
 | `shield_deep` | `0`/`1` | 新装时追加 APK 结构与授权权限判定 |
-| `shield_prune` | `0`/`1` | 卸载后自动回收模板与作用域条目（默认 1） |
+| `shield_prune` | `0`/`1` | 自动回收不在安装列表中的模板与作用域条目（默认 1） |
 | `skip` | 空格分隔包名 | 永不自动套用 |
 | `mode` | `incremental`/`full` | `full` 时每轮都按全量处理，需谨慎 |
 
@@ -211,7 +211,7 @@ su -c "hma-autoapply shield list"            # 当前模板黑名单中的 root/
 su -c "hma-autoapply shield scan"            # 只读扫描已装应用
 su -c "hma-autoapply shield scan --deep"     # 加查 APK 的 Xposed 声明与授权权限
 su -c "hma-autoapply shield apply --deep"    # 扫描并写入当前模板 appList
-su -c "hma-autoapply shield prune"           # 回收已卸载应用的残留条目
+su -c "hma-autoapply shield prune"           # 回收不在安装列表中的条目
 ```
 
 判定分三层：
@@ -224,7 +224,7 @@ su -c "hma-autoapply shield prune"           # 回收已卸载应用的残留条
 
 `--weak` 额外把仅引用 `XposedBridge` 的 dex 判为 `lsp?`，默认只展示不写入。写入只追加到当前模板的 `appList`，不修改 `scope`，也不改变保护名单。
 
-回收方向与写入相反：`tpl_add_apps` / `add_entry` 在成功落盘后把包名记入 `managed.txt` / `managed.scope.txt`；守护每轮把当前安装集并入 `seen.txt`，作为「这台设备装过什么」的历史。`SHIELD_PRUNE=1` 时，`shield apply` 与守护每轮同步都会调用回收流程，把「已不在 `pm list packages` 中、但托管清单或 `seen.txt` 有记录」的包从模板移除；作用域只回收本模块写入的条目。预置在黑名单、从未安装的包不会被当成卸载处理。守护发现卸载时写日志 `prune: 模板 -N 作用域 -M`。
+回收方向与写入相反：`tpl_add_apps` / `add_entry` 在成功落盘后把包名记入 `managed.txt` / `managed.scope.txt`，供审计与手工回退。`SHIELD_PRUNE=1` 时，`shield apply` 与守护每轮同步都会调用回收流程，判据只有一条：包名不在 `pm list packages` 输出中即为失效，模板与作用域都删，预置但从未安装的条目同样处理。`seen.txt` 仍记录安装历史，供排查使用，不参与判定。守护执行回收时写日志 `prune: 模板 -N 作用域 -M`。
 
 成功输出示例：
 
@@ -334,8 +334,8 @@ PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 | `/data/user/0/com.tsng.hidemyapplist/files/config.json` | `u0_a353:u0_a353` | `0600` | HMA 应用配置，inode 保持不变 |
 | `/data/misc/systemkeys/hide_my_applist_*/config.json` | `system:system` | `0600` | hook 配置，内容与应用配置一致 |
 | `/data/adb/hma_autoapply/config.sh` | `root:root` | 默认 | 模块配置 |
-| `/data/adb/hma_autoapply/managed.txt` | `root:root` | 默认 | 托管清单：本模块写入模板 `appList` 的包名，回收时据此匹配 |
+| `/data/adb/hma_autoapply/managed.txt` | `root:root` | 默认 | 托管清单：本模块写入模板 `appList` 的包名，便于审计 |
 | `/data/adb/hma_autoapply/managed.scope.txt` | `root:root` | 默认 | 托管清单：本模块写入 `scope` 的包名 |
-| `/data/adb/hma_autoapply/seen.txt` | `root:root` | 默认 | 曾安装过的包名历史，用于区分「卸载」与「从未安装」 |
+| `/data/adb/hma_autoapply/seen.txt` | `root:root` | 默认 | 曾出现过的包名历史，供排查用，不参与回收判定 |
 | `/data/adb/hma_autoapply/log.txt` | `root:root` | 默认 | 运行日志 |
 | `/data/adb/modules/hma_autoapply/webroot/status.js` | `root:root` | `0644` | 状态快照，WebView 可读 |
