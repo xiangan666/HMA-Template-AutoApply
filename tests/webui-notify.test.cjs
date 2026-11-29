@@ -18,7 +18,7 @@ function page(opts = {}) {
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id);
   }
-  const data = {version, running:false, pid:0, enable:1, notify:0, mode:'incremental',
+  const data = {version, running:false, pid:0, enable:1, notify:0, shield:1, mode:'incremental',
     template:'示例', templates:['示例'], interval:8, skip:'', protect:'', installed:2, scoped:1, baseline:2, applist:1};
   const calls = [], names = [];
   const ctx = {document:{getElementById:el, createElement:element, body:element()},

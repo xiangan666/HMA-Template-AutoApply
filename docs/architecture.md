@@ -73,7 +73,16 @@ HMA 有两条读取路径：
 
 只改前者时，界面显示已生效，但 hook 仍按后者过滤，表现为「重启后仍是旧行为」。因此 v1.0.2 起所有写操作都调用 `publish_sys()`，并提供 `publish` 命令单独补发布。
 
-### 3.4 数据目录
+### 3.4 模板黑名单写入
+
+`shield` 只改 `templates.<当前模板>.appList`，不新增 `scope` 条目，也不碰 `PROTECT_PKGS`。实现要点：
+
+- 用 `awk` 的 `index`/`substr` 定位目标模板对象内的 `"appList":[`，在数组末尾追加，避免多模板时误改；
+- 写入前用 `tpl_applist_has` 去重，写入后比较 `applist_count` 是否增加，再 `publish_sys` 同步 hook 配置；
+- 落盘仍走 `cat > config.json` 保持 inode、属主与 `0600`；
+- 判定规则见 [ADR 0006](adr/0006-shield-detection-layers.md)，包名库参考公开检测项目的风险应用清单。
+
+### 3.5 数据目录
 
 `/data/adb/hma_autoapply/`：
 
@@ -88,6 +97,7 @@ HMA 有两条读取路径：
 | `in_scope.txt` | 当前作用域包名 | 每轮覆盖 |
 | `missing.txt` | 本轮实际写入的包名 | 每轮覆盖 |
 | `.tmp.json`、`.new.raw`、`.cand.raw` | 中间文件 | 每轮覆盖 |
+| `.shield.installed`、`.shield.sys`、`.shield.cand`、`.shield.scan`、`.shield.new` | 识别用临时文件，与守护的 `installed.txt` / `system.txt` 分开，避免并发截断 | 每次 `shield` 或同步覆盖 |
 
 ## 4. 同步流程
 
@@ -102,6 +112,7 @@ HMA 有两条读取路径：
                       ├─ known.txt 为空 → 以当前安装集初始化基线
                       ├─ MODE=full 或 once --full → 候选 = installed - scope
                       └─ MODE=incremental → 候选 = (installed - known) - scope
+                           ├─ 新装包命中 root/LSP 规则 → 写入模板 appList，不进 scope
                            └─ 逐包过滤：保护名单 → 系统应用 → 跳过名单
                                 └─ add_entry()（写应用配置 + 发布 hook 配置 + 日志）
                                      └─ 更新 known.txt、写 status.js、按需通知

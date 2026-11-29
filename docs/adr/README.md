@@ -9,6 +9,7 @@
 | [0003](0003-dual-config-write.md) | 同时写 HMA 应用配置与 hook 系统配置 | 已采纳 | 2026-11-29 |
 | [0004](0004-sed-text-write.md) | 用 `sed` 文本替换写入 JSON，而非解析重建 | 已采纳 | 2026-11-29 |
 | [0005](0005-static-status-snapshot.md) | 状态以静态 `status.js` 为主、桥接为辅 | 已采纳 | 2026-11-29 |
+| [0006](0006-shield-detection-layers.md) | 用分层规则识别 root / LSPosed 类应用 | 已采纳 | 2026-11-29 |
 
 ## 格式约定
 

@@ -1,9 +1,9 @@
 #!/system/bin/sh
 # ============================================================
-# hma-autoapply 1.0.7
+# hma-autoapply 1.1.0
 # 新装应用自动套用 Hide My Applist 模板（KernelSU 模块）
 # ------------------------------------------------------------
-# 1.0.7：为通知开关的点击与保存修复单独升版，运行逻辑沿用 1.0.6。
+# 1.1.0：新增 root / LSPosed 应用识别，新装即写入当前模板黑名单。
 # 1.0.1 起的安全策略：
 #   - 默认 MODE=incremental：只处理「基线之后新装」的应用，
 #     装机那一刻已有的应用一律跳过，避免把启动器/系统组件卷进去；
@@ -21,7 +21,18 @@
 #   hma-autoapply use-template <名> | baseline [reset] | protect [list|add|del]
 #   hma-autoapply log [n] | version
 # ============================================================
-VERSION="1.0.7"
+VERSION="1.1.0"
+# ------------------------------------------------------------
+# root / LSPosed 识别：命中项写入当前模板的 appList（黑名单），
+# 不写入 scope，也不对它们套用模板。
+#   root : root 管理器与授权工具
+#   lsp  : LSPosed / LSPatch / Xposed 系管理器
+#   virt : 虚拟框架、多开与虚拟机
+#   tool : 常用于检测或改机的工具
+SHIELD_ROOT="me.weishu.kernelsu com.sukisu.ultra com.rifsxd.ksunext com.topjohnwu.magisk io.github.vvb2060.magisk me.bmax.apatch io.github.a13e300.ksuwebui eu.chainfire.supersu com.koushikdutta.superuser com.noshufou.android.su com.kingroot.kinguser com.kingo.root com.baidu.root com.qihoo.root com.zachspong.temproot com.geohot.towelroot org.sufficientlysecure.rootcommands"
+SHIELD_LSP="org.lsposed.manager org.lsposed.lspatch org.lsposed.lspd de.robv.android.xposed.installer org.meowcat.edxposed.manager me.weishu.exp me.simplehook lin.xposed top.hookvip.pro cn.kwaiching.hook vn.kwaiching.tao com.padi.hook.hookqq io.github.qauxv"
+SHIELD_VIRT="io.va.exposed com.vmos.pro com.vphonegaga.titan com.lbe.parallel.intl com.excelliance.dualaid com.clone.android.dual.space com.parallel.space.lite com.lody.virtual"
+SHIELD_TOOL="moe.shizuku.privileged.api com.coderstory.toolkit com.lerist.fakelocation com.modify.installer com.byyoung.setting com.sevtinge.hyperceiler com.wn.app.np icu.nullptr.applistdetector io.github.vvb2060.mahoshojo io.github.vvb2060.magiskdetector wu.zygisk.detector com.zhenxi.hunter me.neko.fckvip cc.ioctl.tmoe com.tsng.hidemyapplist com.tsng.pzyhrx.hma cn.geektang.privacyspace github.tornaco.android.thanos nep.timeline.freezer cn.myflv.noactive com.hchen.appretention me.gm.cleaner com.termux com.omarea.vtools bin.mt.plus com.luckyzyx.luckytool com.silverlab.app.deviceidchanger.free com.xayah.databackup.foss"
 DATA="/data/adb/hma_autoapply"
 CONF="$DATA/config.sh"
 LOGF="$DATA/log.txt"
@@ -38,6 +49,8 @@ ENABLE=1
 TEMPLATE="$DEFAULT_TPL"
 INTERVAL=8
 NOTIFY=0
+SHIELD=1
+SHIELD_DEEP=0
 MODE=incremental
 SKIP_PKGS=""
 PROTECT_PKGS="$PROTECT_DEFAULT"
@@ -48,6 +61,8 @@ EOC
 [ -n "$TEMPLATE" ] || TEMPLATE="$DEFAULT_TPL"
 [ -n "$INTERVAL" ] || INTERVAL=8
 [ -n "$NOTIFY" ] || NOTIFY=0
+[ -n "$SHIELD" ] || SHIELD=1
+[ -n "$SHIELD_DEEP" ] || SHIELD_DEEP=0
 [ -n "$MODE" ] || MODE="incremental"
 [ -n "$SKIP_PKGS" ] || SKIP_PKGS=""
 [ -n "$PROTECT_PKGS" ] || PROTECT_PKGS="$PROTECT_DEFAULT"
@@ -59,6 +74,8 @@ ENABLE=$ENABLE
 TEMPLATE="$TEMPLATE"
 INTERVAL=$INTERVAL
 NOTIFY=$NOTIFY
+SHIELD=$SHIELD
+SHIELD_DEEP=$SHIELD_DEEP
 MODE=$MODE
 SKIP_PKGS="$SKIP_PKGS"
 PROTECT_PKGS="$PROTECT_PKGS"
@@ -83,7 +100,7 @@ templates_list() { grep -o '"[^"]*":{"isWhitelist"' "$1" 2>/dev/null | sed 's/":
 
 applist_count() {
     sed "s/.*\"$TEMPLATE\":{//" "$1" 2>/dev/null \
-        | sed 's/,"scope".*//' \
+        | sed 's/}.*//' \
         | sed 's/.*"appList":\[//; s/\].*//' \
         | tr ',' '\n' | grep -c '^"'
 }
@@ -143,6 +160,207 @@ del_entry() {
     return 0
 }
 
+# 识别单个包：输出 root|lsp|virt|tool，未命中返回 1
+shield_classify() {
+    sc_pkg=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+    [ -n "$sc_pkg" ] || return 1
+    case " $SHIELD_ROOT " in *" $sc_pkg "*) echo root; return 0 ;; esac
+    case " $SHIELD_LSP " in *" $sc_pkg "*) echo lsp; return 0 ;; esac
+    case " $SHIELD_VIRT " in *" $sc_pkg "*) echo virt; return 0 ;; esac
+    case " $SHIELD_TOOL " in *" $sc_pkg "*) echo tool; return 0 ;; esac
+    # 包含匹配覆盖带后缀的变体；虚拟框架必须先于 Xposed 判断
+    case "$sc_pkg" in
+        *magisk* | *kernelsu* | *ksunext* | *sukisu* | *apatch* | *supersu* | *kingroot* | *ksuwebui*) echo root ;;
+        *virtualxposed* | *vmos* | *vphonegaga* | *parallel*intl* | *dualaid*) echo virt ;;
+        *lsposed* | *lspatch* | *lspd* | *xposed* | *edxposed* | *zygisk* | *riru* | *taichi*) echo lsp ;;
+        *shizuku*) echo tool ;;
+        *) return 1 ;;
+    esac
+}
+
+# 慢速探测：读 APK 的 Xposed 声明与授权权限；输出 类别:依据
+# 慢速探测：APK 的 Xposed 声明、模块元数据与授权权限
+#   强信号：xposed_init / META-INF/xposed / manifest 声明 / ACCESS_SUPERUSER
+#   弱信号（lsp?）：仅 dex 引用 XposedBridge，供人工确认，不自动写入
+shield_probe_apk() {
+    sp_apk=$(pm path "$1" 2>/dev/null | sed -n '1s/^package://p')
+    [ -n "$sp_apk" ] || return 1
+    sp_list=$(unzip -l "$sp_apk" 2>/dev/null)
+    if printf '%s\n' "$sp_list" | grep -qE 'assets/xposed_init|META-INF/xposed/'; then
+        echo 'lsp:apk'
+        return 0
+    fi
+    if unzip -p "$sp_apk" AndroidManifest.xml 2>/dev/null | grep -aqE 'xposedmodule|xposedminversion|xposedsharedprefs'; then
+        echo 'lsp:manifest'
+        return 0
+    fi
+    if dumpsys package "$1" 2>/dev/null | grep -q 'android.permission.ACCESS_SUPERUSER'; then
+        echo 'root:perm'
+        return 0
+    fi
+    if [ "$SHIELD_WEAK" = "1" ] && unzip -p "$sp_apk" 'classes*.dex' 2>/dev/null | grep -aq 'de/robv/android/xposed/XposedBridge'; then
+        echo 'lsp?:dex'
+        return 0
+    fi
+    return 1
+}
+
+# 扫描包名列表：每行 包名<TAB>类别<TAB>依据
+shield_scan_list() {
+    ss_deep="$1"
+    while read -r ss_pkg; do
+        [ -n "$ss_pkg" ] || continue
+        ss_cat=$(shield_classify "$ss_pkg") || ss_cat=""
+        ss_why=name
+        if [ -z "$ss_cat" ] && [ "$ss_deep" = "1" ]; then
+            ss_hit=$(shield_probe_apk "$ss_pkg") || ss_hit=""
+            if [ -n "$ss_hit" ]; then
+                ss_cat=${ss_hit%%:*}
+                ss_why=${ss_hit#*:}
+            fi
+        fi
+        [ -n "$ss_cat" ] || continue
+        printf '%s\t%s\t%s\n' "$ss_pkg" "$ss_cat" "$ss_why"
+    done < "$2"
+}
+
+# 当前模板 appList 的原始内容与成员判断
+tpl_applist_raw() {
+    sed "s/.*\"$TEMPLATE\":{//" "$CFG" 2>/dev/null | sed 's/}.*//' | sed 's/.*"appList":\[//; s/\].*//'
+}
+
+tpl_applist_has() {
+    tpl_applist_raw | tr ',' '\n' | grep -qxF "\"$1\""
+}
+
+# 把包名插入当前模板的 appList，保持单行 JSON 与文件 inode
+tpl_add_apps() {
+    ta_new=""
+    for ta_pkg in "$@"; do
+        [ -n "$ta_pkg" ] || continue
+        tpl_applist_has "$ta_pkg" && continue
+        ta_new="$ta_new\"$ta_pkg\","
+    done
+    [ -n "$ta_new" ] || return 0
+    ta_new=${ta_new%,}
+    [ -f "$CFG" ] || return 1
+    if [ "$(wc -l < "$CFG" 2>/dev/null)" -gt 2 ]; then
+        log 'shield: 配置不是单行 JSON，跳过模板写入'
+        return 1
+    fi
+    ta_before=$(applist_count "$CFG")
+    awk -v tpl="$TEMPLATE" -v ins="$ta_new" '
+        {
+            p = index($0, "\"" tpl "\":{")
+            if (p == 0) { print; next }
+            t = substr($0, p)
+            k = index(t, "\"appList\":[")
+            if (k == 0) { print; next }
+            after = substr($0, p + k + 10)
+            e = index(after, "]")
+            if (e == 0) { print; next }
+            head = substr($0, 1, p + k + 9)
+            if (e == 1) print head ins "]" substr(after, 2)
+            else print head substr(after, 1, e - 1) "," ins "]" substr(after, e + 1)
+        }' "$CFG" > "$DATA/.tmp.json" 2>/dev/null || return 1
+    [ -s "$DATA/.tmp.json" ] || return 1
+    cat "$DATA/.tmp.json" > "$CFG"
+    chown u0_a353:u0_a353 "$CFG" 2>/dev/null
+    chmod 600 "$CFG" 2>/dev/null
+    ta_after=$(applist_count "$CFG")
+    if [ "$ta_after" -le "$ta_before" ]; then
+        log "shield: 模板写入后条目未增加 ($ta_before -> $ta_after)"
+        return 1
+    fi
+    publish_sys
+    return 0
+}
+
+# shield 子命令入口
+do_shield() {
+    ds_sub="${1:-scan}"
+    shift 2>/dev/null || :
+    ds_deep=0
+    ds_weak=0
+    for ds_arg in "$@"; do
+        case "$ds_arg" in
+            --deep) ds_deep=1 ;;
+            --weak) ds_deep=1; ds_weak=1 ;;
+        esac
+    done
+    SHIELD_WEAK=$ds_weak
+    resolve_cfg
+    if [ ! -f "$CFG" ]; then
+        echo "HMA 配置尚未就绪: $CFG" >&2
+        return 1
+    fi
+    if [ "$ds_sub" = "list" ]; then
+        ds_n=0
+        for ds_pkg in $(tpl_applist_raw | tr ',' '\n' | sed 's/^"//; s/"$//' | grep -v '^$'); do
+            ds_cat=$(shield_classify "$ds_pkg") || continue
+            printf '%-9s %s\n' "$ds_cat" "$ds_pkg"
+            ds_n=$((ds_n + 1))
+        done
+        echo "当前模板黑名单识别到 $ds_n 个 root/LSP 类应用（共 $(applist_count "$CFG") 条）"
+        return 0
+    fi
+    installed_list > "$DATA/.shield.installed"
+    system_list > "$DATA/.shield.sys"
+    : > "$DATA/.shield.cand"
+    : > "$DATA/.shield.scan"
+    ds_sys=0
+    while read -r ds_pkg; do
+        [ -n "$ds_pkg" ] || continue
+        if grep -qxF "$ds_pkg" "$DATA/.shield.sys"; then
+            ds_sys=$((ds_sys + 1))
+            continue
+        fi
+        printf '%s\n' "$ds_pkg" >> "$DATA/.shield.cand"
+    done < "$DATA/.shield.installed"
+    shield_scan_list "$ds_deep" "$DATA/.shield.cand" > "$DATA/.shield.scan"
+    ds_total=$(wc -l < "$DATA/.shield.cand" 2>/dev/null)
+    ds_hit=$(wc -l < "$DATA/.shield.scan" 2>/dev/null)
+    echo "扫描 $ds_total 个第三方应用（系统应用 $ds_sys 个），识别 $ds_hit 个："
+    while IFS="$(printf '\t')" read -r ds_pkg ds_cat ds_why; do
+        [ -n "$ds_pkg" ] || continue
+        printf '  %-5s %-45s %s\n' "$ds_cat" "$ds_pkg" "$ds_why"
+    done < "$DATA/.shield.scan"
+    if [ "$ds_sub" != "apply" ]; then
+        [ "$ds_hit" -gt 0 ] && echo "只读结果；确认后执行: hma-autoapply shield apply"
+        return 0
+    fi
+    ds_add=""
+    ds_weak_n=0
+    while IFS="$(printf '	')" read -r ds_pkg ds_cat ds_why; do
+        [ -n "$ds_pkg" ] || continue
+        case "$ds_cat" in
+            *'?')
+                if [ "$ds_weak" != "1" ]; then
+                    ds_weak_n=$((ds_weak_n + 1))
+                    continue
+                fi
+                ;;
+        esac
+        tpl_applist_has "$ds_pkg" && continue
+        ds_add="$ds_add $ds_pkg"
+    done < "$DATA/.shield.scan"
+    if [ "$ds_weak_n" -gt 0 ]; then
+        echo "另有 $ds_weak_n 个弱信号条目（仅 dex 引用 XposedBridge），未自动写入；加 --weak 可一并加入"
+    fi
+    if [ -z "$ds_add" ]; then
+        echo "黑名单已包含全部识别结果"
+        return 0
+    fi
+    if tpl_add_apps $ds_add; then
+        log "shield apply:$ds_add"
+        echo "已写入黑名单:$ds_add"
+        echo "模板「$TEMPLATE」条目: $(applist_count "$CFG") 条"
+        return 0
+    fi
+    echo "写入黑名单失败，原配置未被覆盖" >&2
+    return 1
+}
+
 installed_list() { pm list packages 2>/dev/null | sed 's/^package://' | sort -u; }
 system_list() { pm list packages -s 2>/dev/null | sed 's/^package://' | sort -u; }
 
@@ -172,12 +390,35 @@ sync_once() {
     fi
 
     : > "$DATA/missing.txt"
-    cnt=0; skip_sys=0; skip_prot=0; skip_usr=0
+    # root / LSPosed 类应用不进 scope，直接写入当前模板黑名单
+    : > "$DATA/.shield.new"
+    if [ "$SHIELD" = "1" ] && [ -s "$DATA/.new.raw" ]; then
+        while read -r sp_pkg; do
+            [ -n "$sp_pkg" ] || continue
+            is_system_pkg "$sp_pkg" && continue
+            sp_cat=$(shield_classify "$sp_pkg") || sp_cat=""
+            if [ -z "$sp_cat" ] && [ "$SHIELD_DEEP" = "1" ]; then
+                sp_hit=$(shield_probe_apk "$sp_pkg") || sp_hit=""
+                [ -n "$sp_hit" ] && sp_cat=${sp_hit%%:*}
+            fi
+            [ -n "$sp_cat" ] || continue
+            printf '%s\n' "$sp_pkg" >> "$DATA/.shield.new"
+            log "shield: +$sp_pkg ($sp_cat)"
+        done < "$DATA/.new.raw"
+        if [ -s "$DATA/.shield.new" ]; then
+            tpl_add_apps $(tr '\n' ' ' < "$DATA/.shield.new") || log "shield: 写入失败"
+        fi
+    fi
+    cnt=0; skip_sys=0; skip_prot=0; skip_usr=0; skip_shield=0
     while read -r p; do
         [ -n "$p" ] || continue
         if is_protected "$p"; then skip_prot=$((skip_prot + 1)); continue; fi
         if is_system_pkg "$p"; then skip_sys=$((skip_sys + 1)); continue; fi
         if is_skipped "$p"; then skip_usr=$((skip_usr + 1)); continue; fi
+        if [ -s "$DATA/.shield.new" ] && grep -qxF "$p" "$DATA/.shield.new"; then
+            skip_shield=$((skip_shield + 1))
+            continue
+        fi
         printf '%s\n' "$p" >> "$DATA/missing.txt"
         if add_entry "$p"; then cnt=$((cnt + 1)); fi
     done < "$DATA/.cand.raw"
@@ -187,9 +428,9 @@ sync_once() {
     if [ "$cnt" -gt 0 ]; then
         log "sync +$cnt template=$TEMPLATE mode=$MODE skip(sys=$skip_sys prot=$skip_prot usr=$skip_usr)"
         notify "$cnt 个新应用已套用「$TEMPLATE」"
-        echo "本次新套用 $cnt 个 | 跳过：系统 $skip_sys / 保护 $skip_prot / 名单 $skip_usr | 已装 $total"
+        echo "本次新套用 $cnt 个 | 跳过：系统 $skip_sys / 保护 $skip_prot / 名单 $skip_usr / 识别 $skip_shield | 已装 $total"
     else
-        echo "保持最新 | 跳过：系统 $skip_sys / 保护 $skip_prot / 名单 $skip_usr | 已装 $total"
+        echo "保持最新 | 跳过：系统 $skip_sys / 保护 $skip_prot / 名单 $skip_usr / 识别 $skip_shield | 已装 $total"
     fi
     write_status_js
     return 0
@@ -257,8 +498,8 @@ status_json() {
     tj=""
     for t in $(templates_list "$CFG"); do tj="$tj\"$t\","; done
     tj=$(printf '%s' "$tj" | sed 's/,$//')
-    printf '{"version":"%s","running":%s,"pid":%s,"enable":%s,"mode":"%s","template":"%s","interval":%s,"notify":%s,"skip":"%s","installed":%s,"scoped":%s,"applist":%s,"baseline":%s,"protect":"%s","templates":[%s]}' \
-        "$VERSION" "$rs" "$pd" "$ENABLE" "$MODE" "$TEMPLATE" "$INTERVAL" "$NOTIFY" "$SKIP_PKGS" "$inst" "$scoped" "$(applist_count "$CFG")" "$base" "$PROTECT_PKGS" "$tj"
+    printf '{"version":"%s","running":%s,"pid":%s,"enable":%s,"mode":"%s","template":"%s","interval":%s,"notify":%s,"shield":%s,"skip":"%s","installed":%s,"scoped":%s,"applist":%s,"baseline":%s,"protect":"%s","templates":[%s]}' \
+        "$VERSION" "$rs" "$pd" "$ENABLE" "$MODE" "$TEMPLATE" "$INTERVAL" "$NOTIFY" "$SHIELD" "$SKIP_PKGS" "$inst" "$scoped" "$(applist_count "$CFG")" "$base" "$PROTECT_PKGS" "$tj"
 }
 
 # 给 WebView 用的静态快照：webroot/status.js -> window.HMA_STATUS
@@ -285,6 +526,7 @@ do_status() {
     echo "当前模板: $TEMPLATE（模板隐藏条目 $(applist_count "$CFG") 个）"
     echo "轮询间隔: ${INTERVAL}s"
     echo "通知提示: NOTIFY=$NOTIFY"
+    echo "识别名单: SHIELD=$SHIELD / SHIELD_DEEP=$SHIELD_DEEP（root/LSP 类新装应用自动写入模板黑名单）"
     echo "跳过名单: ${SKIP_PKGS:-（空）}"
     echo "保护名单: $(echo $PROTECT_PKGS | wc -w) 个（桌面/SystemUI/设置/KSU/LSPosed/HMA 等）"
     echo "HMA 配置: $CFG"
@@ -384,6 +626,8 @@ case "$1" in
                 echo "NOTIFY=$val 已保存"
                 ;;
             skip) SKIP_PKGS="$val"; save_conf; echo "SKIP_PKGS=$val 已保存" ;;
+            shield) case "$val" in 0|1) ;; *) echo "SHIELD 取值为 0 或 1" >&2; exit 2 ;; esac; SHIELD="$val"; save_conf; echo "SHIELD=$val 已保存" ;;
+            shield_deep) case "$val" in 0|1) ;; *) echo "SHIELD_DEEP 取值为 0 或 1" >&2; exit 2 ;; esac; SHIELD_DEEP="$val"; save_conf; echo "SHIELD_DEEP=$val 已保存" ;;
             mode) MODE="$val"; save_conf; echo "MODE=$val 已保存" ;;
             *) echo "可设置项: template|interval|enable|notify|skip|mode" ;;
         esac
@@ -394,6 +638,8 @@ case "$1" in
             interval) echo "$INTERVAL" ;;
             enable) echo "$ENABLE" ;;
             notify) echo "$NOTIFY" ;;
+            shield) echo "$SHIELD" ;;
+            shield_deep) echo "$SHIELD_DEEP" ;;
             skip) echo "$SKIP_PKGS" ;;
             mode) echo "$MODE" ;;
             *) echo "$TEMPLATE" ;;
@@ -404,6 +650,8 @@ case "$1" in
         echo "TEMPLATE=$TEMPLATE"
         echo "INTERVAL=$INTERVAL"
         echo "NOTIFY=$NOTIFY"
+        echo "SHIELD=$SHIELD"
+        echo "SHIELD_DEEP=$SHIELD_DEEP"
         echo "MODE=$MODE"
         echo "SKIP_PKGS=$SKIP_PKGS"
         echo "PROTECT_PKGS=$PROTECT_PKGS"
@@ -414,12 +662,14 @@ case "$1" in
         ;;
     use-template) do_use_template "$2" ;;
     publish | sync-hook) resolve_cfg; publish_sys; echo "应用配置已同步到 hook 配置" ;;
+    shield) shift; do_shield "$@" ;;
     version) echo "$VERSION" ;;
     *)
         echo "hma-autoapply $VERSION"
         echo "status [--json] | start | stop | restart | once [--full]"
         echo "templates [--json] | baseline [reset] | protect [list|add|del]"
-        echo "set <template|interval|enable|notify|skip|mode> <v> | get <key> | config"
+        echo "set <template|interval|enable|notify|shield|skip|mode> <v> | get <key> | config"
+        echo "shield [list|scan|apply] [--deep|--weak]   # 识别 root/LSP 应用并写入黑名单"
         echo "apply <pkg...> | unapply <pkg...> | use-template <名> | log [n]"
         ;;
 esac

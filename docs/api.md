@@ -32,7 +32,7 @@ hma-autoapply version
 输出人类可读的状态块：
 
 ```
-模块版本: 1.0.7
+模块版本: 1.1.0
 守护状态: 运行中 pid=3501
 开关    : ENABLE=1
 工作模式: incremental（只处理基线之后新装的应用）
@@ -56,7 +56,8 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `version` | string | CLI 版本，如 `1.0.7` |
+| `version` | string | CLI 版本，如 `1.1.0` |
+| `shield` | number | 自动识别开关（1 / 0） |
 | `running` | bool | 守护进程是否存活（`pid` 文件 + `kill -0` 双重判断） |
 | `pid` | number | 守护进程 pid，未运行为 `0` |
 | `enable` | number | `ENABLE` 配置值，`1` 开启 |
@@ -75,7 +76,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 示例：
 
 ```json
-{"version":"1.0.7","running":true,"pid":3501,"enable":1,"mode":"incremental","template":"yh黑名单","interval":8,"notify":0,"skip":"","installed":650,"scoped":89,"applist":196,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
+{"version":"1.1.0","running":true,"pid":3501,"enable":1,"mode":"incremental","template":"yh黑名单","interval":8,"notify":0,"shield":1,"skip":"","installed":650,"scoped":89,"applist":196,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
 ```
 
 字段值直接拼接自 Shell 变量，模板名或跳过名单中含 `"` 会破坏 JSON 合法性；模板名建议不含双引号与反斜杠。
@@ -192,10 +193,40 @@ su -c "hma-autoapply publish"
 
 ```sh
 su -c "hma-autoapply log 80"   # 等价 tail -n 80 /data/adb/hma_autoapply/log.txt
-su -c "hma-autoapply version"  # 1.0.7
+su -c "hma-autoapply version"  # 1.1.0
 ```
 
 `log` 缺省 40 行。日志格式：`YYYY-MM-DD HH:MM:SS <动作> <细节>`，动作包括 `daemon start`、`daemon exit`、`baseline init`、`sync +N`、`add:`、`del:`、`publish:`、`template:`、`stop`。
+
+### 1.13 shield
+
+```sh
+su -c "hma-autoapply shield list"            # 当前模板黑名单中的 root/LSP 类条目
+su -c "hma-autoapply shield scan"            # 只读扫描已装应用
+su -c "hma-autoapply shield scan --deep"     # 加查 APK 的 Xposed 声明与授权权限
+su -c "hma-autoapply shield apply --deep"    # 扫描并写入当前模板 appList
+```
+
+判定分三层：
+
+| 层 | 信号 | 结果 |
+| --- | --- | --- |
+| 包名 | 已知包名库（Root 管理器、Hook 框架、虚拟框架、隐藏/改机工具）与关键词包含匹配 | root / lsp / virt / tool |
+| APK | `assets/xposed_init`、`META-INF/xposed/`、manifest 的 `xposedmodule` 等声明 | lsp:apk / lsp:manifest |
+| 权限 | `dumpsys package` 声明 `android.permission.ACCESS_SUPERUSER` | root:perm |
+
+`--weak` 额外把仅引用 `XposedBridge` 的 dex 判为 `lsp?`，默认只展示不写入。写入只追加到当前模板的 `appList`，不修改 `scope`，也不改变保护名单。
+
+成功输出示例：
+
+```text
+扫描 283 个第三方应用（系统应用 366 个），识别 16 个：
+  root  me.weishu.kernelsu                            name
+  virt  com.vmos.pro                                  name
+  tool  moe.shizuku.privileged.api                    name
+已写入黑名单: com.example.mod
+模板「yh黑名单」条目: 197 条
+```
 
 ## 2. 配置文件 `config.sh`
 
@@ -207,6 +238,8 @@ ENABLE=1
 TEMPLATE="yh黑名单"
 INTERVAL=8
 NOTIFY=0
+SHIELD=1
+SHIELD_DEEP=0
 MODE=incremental
 SKIP_PKGS=""
 PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
@@ -235,6 +268,8 @@ PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 | 保存模板 | `set template "<名>"` |
 | 保存间隔 | `set interval <秒>` |
 | 开关 / 通知 | `set enable <0|1>` / `set notify <0|1>` |
+| 自动识别开关 | `set shield <0|1>` |
+| 识别并加入黑名单 | `shield apply` |
 | 保存跳过名单 | `set skip "<包名...>"` |
 | 立即同步 | `once` |
 | 全量同步 | `once --full` |
@@ -245,7 +280,7 @@ PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 
 ## 4. 退出码与错误处理
 
-`set notify` 仅接受 `0` 或 `1`，非法值退出码 2，配置写入失败退出码 1。多数既有分支仍以 0 结束，因此 WebUI 以保存后的实时配置读回作为最终确认。脚本内的失败路径：
+`set notify`、`set shield`、`set shield_deep` 仅接受 `0` 或 `1`，非法值退出码 2，配置写入失败退出码 1。多数既有分支仍以 0 结束，因此 WebUI 以保存后的实时配置读回作为最终确认。脚本内的失败路径：
 
 | 场景 | 表现 |
 | --- | --- |

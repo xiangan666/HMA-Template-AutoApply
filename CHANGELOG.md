@@ -8,6 +8,33 @@
 
 暂无未发布变更。
 
+## [1.1.0] - 2026-11-29
+
+本地交付。新增 root / LSPosed 类应用识别，命中项自动写入当前模板黑名单。
+
+### 新增
+
+- `shield` 子命令：`list` 查看当前模板中已识别的条目，`scan` 只读扫描，`apply` 写入黑名单；`--deep` 增加 APK 结构与权限判定，`--weak` 把仅 dex 引用 `XposedBridge` 的条目也纳入。
+- 配置项 `SHIELD`（默认 1）与 `SHIELD_DEEP`（默认 0）。守护每轮检查新装包，命中包名规则即写入模板 `appList`，命中项不进入 `scope`。
+- WebUI 新增「自动识别 root / LSP 应用」开关与「识别并加入黑名单」按钮。
+- 包名库覆盖 Root 管理器、Hook 框架、隐藏 / 冻结工具、虚拟框架与改机工具，参考 Maple Detector 附录 C、Ruru / ApplistDetector 与 LSPosed 模块规范。
+- `tests/shield.test.cjs`、`tests/shield-deep.test.cjs`：分类、模板写入、Xposed 声明与权限判定。
+
+### 变更
+
+- 版本由 `1.0.7` 升至 `1.1.0`（`versionCode` 10100）。MINOR：兼容新增功能。
+- `dist/` 保留 `hma_autoapply_1.0.7.zip`（回滚）与 `hma_autoapply_1.1.0.zip`（本版）。
+- `status --json` 增加 `shield` 字段。
+
+### 修复
+
+- 模板 `appList` 提取限定在目标模板对象内，避免多模板时读到最后一个模板的名单。
+- 识别用临时文件与守护的 `installed.txt` / `system.txt` 分离，避免并发写入截断列表。
+
+### 升级说明
+
+覆盖安装后重启设备。已有通知设置、配置与作用域保留；已装应用需执行一次 `su -c "hma-autoapply shield apply --deep"` 才会补进黑名单，之后新装应用由守护自动处理。
+
 ## [1.0.7] - 2026-11-29
 
 本地交付。这次通知开关修复使用独立版本号，便于已安装 v1.0.6 的设备识别升级。

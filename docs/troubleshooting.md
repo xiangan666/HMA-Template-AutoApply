@@ -99,7 +99,7 @@ su -c 'ls -l /data/adb/modules/hma_autoapply/webroot/status.js'
 
 **原因**：徽章为静态占位，正常由 JS 用 `status.version` 覆盖；脚本未执行时保留占位值。
 
-**处理**：先按第 3 节处理；确认 `status.js` 中 `"version":"1.0.7"` 后强制停止管理器再打开。也可直接查看 `hma-autoapply version` 判断真实版本，徽章不代表安装版本。
+**处理**：先按第 3 节处理；确认 `status.js` 中 `"version":"1.1.0"` 后强制停止管理器再打开。也可直接查看 `hma-autoapply version` 判断真实版本，徽章不代表安装版本。
 
 ## 5. 通知开关能点，重新打开却是关的
 
@@ -189,7 +189,20 @@ su -c ": > /data/adb/hma_autoapply/log.txt"
 su -c "hma-autoapply unapply <包名...>"
 ```
 
-## 13. 收集现场信息
+## 13. 识别漏掉或误加 root/LSP 应用
+
+**现象**：新装的 root 管理器或 LSPosed 模块没有进黑名单，或普通应用被加入。
+
+**处理**：
+
+```sh
+su -c "hma-autoapply shield scan --deep"   # 看命中的类别与依据
+su -c "hma-autoapply get shield_deep"      # 1：新装包也做 APK 深度判定
+```
+
+包名库覆盖不到的应用，用 `--deep` 检查 APK 的 `assets/xposed_init`、`META-INF/xposed/`、manifest 声明与 `ACCESS_SUPERUSER` 权限；仍漏报时把包名补进 [ADR 0006](adr/0006-shield-detection-layers.md) 所列的四组变量。误加时用 HMA 界面或 `unapply` 移除，并把包名加入 `SKIP_PKGS`。仅包名形似的应用不会被 `--weak` 以外的规则自动写入。
+
+## 14. 收集现场信息
 
 上报问题前执行，输出可直接附在 Issue 中：
 
