@@ -8,6 +8,40 @@
 
 暂无未发布变更。
 
+## [1.3.0] - 2026-11-30
+
+新增 HMA-OSS（Zygisk 模块形态）支持，可从旧版 HMA（LSPosed）迁移。
+
+### 新增
+
+- 宿主自动识别：优先使用 `/data/misc/hide_my_applist_*/config.json`（HMA-OSS，system_server 直接读取），缺失时回落到旧版 HMA 路径（应用配置与 systemkeys hook 配置）。
+- `hma-autoapply migrate-oss`：把旧版 HMA 配置导入 HMA-OSS 数据目录，属主 `system:system`、权限 `0600`，模板与作用域原样保留。
+- `status` / `status --json` 新增 `host` 字段（`oss` / `hma`），文本状态显示运行宿主。
+- HMA-OSS 模式下写入即生效：服务用 FileObserver 监听 `config.json`，不再复制 hook 配置。
+- 保护名单新增 `org.frknkrc44.hma_oss`；`sync` 每轮把保护名单（含宿主管理器自身）从作用域移除，旧配置同样被纠正。
+- `hma-autoapply rescan` 一键重建：清空当前模板，扫描全部第三方应用（含保护名单里的管理器），重分黑名单与作用域；系统应用整体跳过，保护名单只影响作用域；WebUI 新增「一键重建」按钮。
+- `rescan` 固定做深度探测：包名规则 + APK 内嵌 Hook 库 + Xposed 声明 + `ACCESS_SUPERUSER`，一次重建即可覆盖改机、注入与提权类应用。
+- 识别不维护固定清单：删除写死的 `HIDE_ALWAYS` / `hide_managers`，新增厂商前缀 `bin.mt.*`、用途关键词 `*gametools*` / `*game.tools*` / `*modmenu*` / `*cheat*`，以及 `liblsplant`、`libsandhook`、`libdobby`、`libsubstrate`、`libfrida`、`liblspd`、`libxposed*` 库特征。
+- 黑名单成员不再套用模板：全量候选先剔除模板成员，已在作用域的黑名单应用由 `scope_drop_tpl` 移出。
+
+### 修复
+
+- `scope_keys` 与 `del_entries` 改为按括号配平解析：HMA-OSS 的作用域条目含 `extraSettings` 等嵌套对象，按逗号切分会把内层字段当成包名（统计翻倍），`[^}]*` 删除还会截断结构。
+- 深度探测在「stdin 已重定向为包名列表」的循环内调用 `pm path`，子进程读走循环输入导致 APK 路径为空，`--deep` 从不命中；现全部外部命令显式 `</dev/null`。
+- APK 清单改为写入 `$DATA/.probe.list` 后直接 `grep`，不再经 `printf` 传变量，避免大 APK 触发 `Argument list too long`。
+
+### 变更
+
+- 配置属主按宿主切换：HMA 为 `u0_a353:u0_a353`，HMA-OSS 为 `system:system`，权限保持 `0600`。
+- 版本由 `1.2.4` 升至 `1.3.0`（`versionCode` 10300）。
+
+### 影响
+
+- 迁移后模板 25 条、作用域 284 条原样保留；管理器自身条目在首次同步时移出作用域。
+- 本机一键重建（深度探测）结果：已装 634、系统跳过 349、保护跳过 2、黑名单 21、作用域 264，模板与作用域无重叠，耗时约 3 分钟。
+- 黑名单包含 `me.weishu.kernelsu`、`org.frknkrc44.hma_oss`、`bin.mt.termex`、`com.huluxia.gametools`、`top.bienvenido.saas.i18n`（`liblsplant.so`）等，均由规则命中。
+- HMA-OSS 的「同类模块」安全模式只检查 `com.tsng.hidemyapplist` 与 `com.google.android.hmal` 是否安装，该判定与本模块无关。
+
 ## [1.2.4] - 2026-11-29
 
 GitHub 公开发布后修复黑名单被整批回收的事故，加入快照与恢复通道。

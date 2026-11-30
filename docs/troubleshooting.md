@@ -247,7 +247,53 @@ su -c "hma-autoapply get shield_deep"      # 1：新装包也做 APK 深度判�
 
 包名库覆盖不到的应用，用 `--deep` 检查 APK 的 `assets/xposed_init`、`META-INF/xposed/`、manifest 声明与 `ACCESS_SUPERUSER` 权限；仍漏报时把包名补进 [ADR 0006](adr/0006-shield-detection-layers.md) 所列的四组变量。误加时用 HMA 界面或 `unapply` 移除，并把包名加入 `SKIP_PKGS`。仅包名形似的应用不会被 `--weak` 以外的规则自动写入。
 
-## 14. 收集现场信息
+## 14. HMA-OSS 显示 Sick mode / Disabled hooks（workMode=2）
+
+**现象**：HMA-OSS 模块描述为 `[⚠️ Sick mode - Disabled hooks]`，日志出现 `Conflicting module detected, skipping hook`，HMA 规则不生效。
+
+**判据**：HMA-OSS 只检查 `com.tsng.hidemyapplist` 与 `com.google.android.hmal` 是否「包可用」（`getPackageUid(pkg, 0) >= 0`），与本模块 `hma_autoapply` 无关。
+
+```sh
+cat /data/misc/hide_my_applist_*/status.json      # workMode=2 即处于安全模式
+su -c "dumpsys package com.tsng.hidemyapplist | head -5"   # Unable to find = 已卸载
+su -c "pm list packages -u | grep hidemyapplist"           # 残留记录
+```
+
+**处理**：卸载旧版 HMA（或残留包）后重启设备。恢复后应看到：
+
+```text
+{"workMode":1,"managerUid":10051}
+description=[✅ System service loaded] A Zygisk backend for HMA-OSS
+```
+
+日志出现 `HMA service initialized in mode 1`、`hooks installed`。
+
+## 15. rescan 中止、识别不到或耗时过长
+
+| 输出 | 含义 | 处理 |
+| --- | --- | --- |
+| `安装列表异常（N 条），已中止` | `pm list packages` 少于 30 条，开机早期未就绪 | 等 10 秒后重试 |
+| `系统应用列表异常（N 条），已中止` | `pm list packages -s` 少于 50 条 | 核对 `pm list packages -s \| wc -l` |
+| `没有可处理的第三方应用` | 安装列表与系统列表相同 | 检查 PM 是否正常返回 |
+| `写入黑名单失败，备份在 …` | 配置写入异常 | 从 `rescan-backup.json` 恢复后重试 |
+
+识别不到某个改机/注入应用时：
+
+```sh
+su -c "hma-autoapply shield scan --deep"     # 看类别与依据（name / lib / apk / manifest / perm）
+su -c "hma-autoapply shield apply --deep"    # 确认后写入
+```
+
+包名没有关键词、APK 也不含 Hook 库的应用不会自动命中；可手工 `shield apply`，或按 [ADR 0006](adr/0006-shield-detection-layers.md) 扩充规则。
+
+耗时与已知缺陷：
+
+- 1.3.0 起 `rescan` 固定深度探测，逐包读取 APK 清单，283 个第三方应用约 3 分钟；
+- 旧版把 `unzip -l` 结果放进变量再 `printf | grep`，大 APK 会报 `Argument list too long`，1.3.0 改为写入 `$DATA/.probe.list` 后直接 `grep` 文件；
+- 探测在「stdin 已重定向为包名列表」的循环内调用，`pm path`、`unzip`、`dumpsys` 必须显式 `</dev/null`，否则 `pm` 读走循环输入，表现为深度探测从不命中、后续包名被吞；
+- 重建后条目不符合预期：`cp /data/adb/hma_autoapply/rescan-backup.json <配置路径>`，重启宿主恢复。
+
+## 16. 收集现场信息
 
 上报问题前执行，输出可直接附在 Issue 中：
 

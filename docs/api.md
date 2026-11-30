@@ -19,6 +19,9 @@ hma-autoapply config
 hma-autoapply apply <pkg...> | unapply <pkg...>
 hma-autoapply use-template <模板名>
 hma-autoapply protect [list|add <pkg>|del <pkg>]
+hma-autoapply shield [list|scan [--deep|--weak]|apply [--deep]|prune|restore [pkg...]]
+hma-autoapply rescan
+hma-autoapply migrate-oss
 hma-autoapply baseline [reset]
 hma-autoapply publish | sync-hook
 hma-autoapply log [n]
@@ -32,20 +35,23 @@ hma-autoapply version
 输出人类可读的状态块：
 
 ```
-模块版本: 1.1.0
-守护状态: 运行中 pid=3501
+模块版本: 1.3.0
+守护状态: 运行中 pid=13819
 开关    : ENABLE=1
 工作模式: full（全量套用已装应用）
-当前模板: yh黑名单（模板隐藏条目 196 个）
+当前模板: yh黑名单（模板隐藏条目 21 个）
+运行宿主: HMA-OSS（模块模式）
 轮询间隔: 8s
-通知提示: NOTIFY=0
+通知提示: NOTIFY=1
+识别名单: SHIELD=1 / SHIELD_DEEP=0（root/LSP 类新装应用自动写入模板黑名单）
+条目回收: SHIELD_PRUNE=1（不在安装列表的条目自动移出模板与作用域，托管 21 条）
 跳过名单: （空）
-保护名单: 15 个（桌面/SystemUI/设置/KSU/LSPosed/HMA 等）
-HMA 配置: /data/user/0/com.tsng.hidemyapplist/files/config.json
-Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json（89 条）
-已安装  : 650 个包
-覆盖条目: 89 条
-基线包数: 650
+保护名单: 16 个（桌面/SystemUI/设置/KSU/LSPosed/HMA 等）
+HMA 配置: /data/misc/hide_my_applist_hjwqhiealizxbbxm/config.json
+Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json（旧版 HMA 遗留）
+已安装  : 634 个包
+覆盖条目: 264 条
+基线包数: 634
 最近日志:
   ...
 ```
@@ -56,7 +62,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `version` | string | CLI 版本，如 `1.1.0` |
+| `version` | string | CLI 版本，如 `1.3.0` |
 | `shield` | number | 自动识别开关（1 / 0） |
 | `shield_deep` | number | 新装时是否追加 APK 结构与权限判定（1 / 0） |
 | `shield_prune` | number | 失效条目自动回收开关（1 / 0） |
@@ -75,11 +81,12 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 | `baseline` | number | `known.txt` 行数 |
 | `protect` | string | 保护名单，空格分隔 |
 | `templates` | string[] | HMA 内模板名列表 |
+| `host` | string | 运行宿主：`oss`（HMA-OSS）或 `hma`（旧版 HMA） |
 
 示例：
 
 ```json
-{"version":"1.2.4","running":true,"pid":3501,"enable":1,"mode":"full","template":"yh黑名单","interval":8,"notify":0,"shield":1,"shield_deep":0,"shield_prune":1,"managed":0,"skip":"","installed":634,"scoped":283,"applist":25,"baseline":634,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
+{"version":"1.3.0","running":true,"pid":13819,"enable":1,"mode":"full","template":"yh黑名单","interval":8,"notify":1,"shield":1,"shield_deep":0,"shield_prune":1,"managed":21,"skip":"","installed":634,"scoped":264,"applist":21,"baseline":634,"protect":"com.miui.home ...","templates":["yh黑名单"],"host":"oss"}
 ```
 
 字段值直接拼接自 Shell 变量，模板名或跳过名单中含 `"` 会破坏 JSON 合法性；模板名建议不含双引号与反斜杠。
@@ -199,7 +206,7 @@ su -c "hma-autoapply publish"
 
 ```sh
 su -c "hma-autoapply log 80"   # 等价 tail -n 80 /data/adb/hma_autoapply/log.txt
-su -c "hma-autoapply version"  # 1.1.0
+su -c "hma-autoapply version"  # 1.3.0
 ```
 
 `log` 缺省 40 行。日志格式：`YYYY-MM-DD HH:MM:SS <动作> <细节>`，动作包括 `daemon start`、`daemon exit`、`baseline init`、`sync +N`、`add:`、`del:`、`publish:`、`template:`、`stop`。
@@ -220,11 +227,14 @@ su -c "hma-autoapply shield restore com.example.mod"  # 指定包名恢复
 
 | 层 | 信号 | 结果 |
 | --- | --- | --- |
-| 包名 | 已知包名库（Root 管理器、Hook 框架、虚拟框架、隐藏/改机工具）与关键词包含匹配 | root / lsp / virt / tool |
+| 包名 | 已知包名库（Root 管理器、Hook 框架、虚拟框架、隐藏/改机工具）、厂商前缀（如 `bin.mt.*`）与用途关键词（`gametools`、`modmenu` 等） | root / lsp / virt / tool |
+| 库 | APK 内含 `liblsplant`、`libsandhook`、`libdobby`、`libsubstrate`、`libfrida`、`liblspd`、`libxposed*` | lsp:lib |
 | APK | `assets/xposed_init`、`META-INF/xposed/`、manifest 的 `xposedmodule` 等声明 | lsp:apk / lsp:manifest |
 | 权限 | `dumpsys package` 声明 `android.permission.ACCESS_SUPERUSER` | root:perm |
 
 `--weak` 额外把仅引用 `XposedBridge` 的 dex 判为 `lsp?`，默认只展示不写入。写入只追加到当前模板的 `appList`，不修改 `scope`，也不改变保护名单。
+
+识别不维护固定清单：包名规则（含厂商前缀与用途关键词）、关键词包含、APK 结构与库特征覆盖全部第三方应用（含保护名单里的 KSU / LSPosed / HMA-OSS 管理器），系统应用整体跳过。
 
 回收方向与写入相反：`tpl_add_apps` / `add_entry` 在成功落盘后把包名记入 `managed.txt` / `managed.scope.txt`，供审计与手工回退。`SHIELD_PRUNE=1` 时，`shield apply` 与守护每轮同步都会调用回收流程，判据只有一条：包名不在 `pm list packages` 输出中即为失效，模板与作用域都删，预置但从未安装的条目同样处理。`seen.txt` 仍记录安装历史，供排查使用，不参与判定。守护执行回收时写日志 `prune: 模板 -N 作用域 -M`。
 
@@ -258,6 +268,40 @@ su -c "hma-autoapply shield restore com.example.mod"  # 指定包名恢复
 ```text
 没有需要清理的条目（模板 196 条 / 作用域 90 条）
 ```
+
+### 1.14 rescan
+
+```sh
+su -c "hma-autoapply rescan"   # 清空模板，重扫全部第三方应用，重分黑名单与作用域
+```
+
+流程与判据：
+
+1. `pm list packages` 少于 30 条、`pm list packages -s` 少于 50 条时中止，不改任何配置；
+2. 已装包扣除系统应用得到第三方候选，系统应用整体跳过；
+3. 候选**全部**进入识别（不预先剔除保护名单），固定做深度探测（包名 + 内嵌 Hook 库 + Xposed 声明 + `ACCESS_SUPERUSER`），命中项写入 `.rs.black`；
+4. 作用域 = 候选 − 黑名单 − 保护名单，`comm -23` 一次算出；
+5. 备份当前配置到 `$DATA/rescan-backup.json`，写 `tpl-backup.txt` 快照，清空模板后写入黑名单；
+6. `scope_keys` 读取现有作用域并整体删除（`DEL_QUIET=1`），再写入新作用域；
+7. 刷新 `known.txt`、`seen.txt` 与 `status.js`。
+
+本机实测输出：
+
+```text
+识别中（深度探测，含 APK 库特征）…
+重建完成：已装 634 | 系统跳过 349 | 保护跳过 2 | 黑名单 21 | 作用域 264
+备份: /data/adb/hma_autoapply/rescan-backup.json
+```
+
+耗时约 3 分钟（283 个第三方应用逐包读取 APK 清单）。失败时 `rescan` 以非零码退出并保留备份。
+
+### 1.15 migrate-oss
+
+```sh
+su -c "hma-autoapply migrate-oss"
+```
+
+把旧版 HMA 的应用配置复制到 HMA-OSS 数据目录 `/data/misc/hide_my_applist_*/config.json`，属主 `system:system`、权限 `0600`，模板与作用域原样保留。目标已存在同名文件时直接覆盖；输出 `已导入 N 条模板与 M 条作用域`，并提示重启设备后 HMA-OSS 才会加载。
 
 ## 2. 配置文件 `config.sh`
 
@@ -342,12 +386,14 @@ PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 
 | 路径 | 属主 | 权限 | 说明 |
 | --- | --- | --- | --- |
-| `/data/user/0/com.tsng.hidemyapplist/files/config.json` | `u0_a353:u0_a353` | `0600` | HMA 应用配置，inode 保持不变 |
-| `/data/misc/systemkeys/hide_my_applist_*/config.json` | `system:system` | `0600` | hook 配置，内容与应用配置一致 |
+| `/data/misc/hide_my_applist_*/config.json` | `system:system` | `0600` | HMA-OSS 配置，system_server 直接读取，FileObserver 热加载 |
+| `/data/user/0/com.tsng.hidemyapplist/files/config.json` | `u0_a353:u0_a353` | `0600` | 旧版 HMA 应用配置，inode 保持不变 |
+| `/data/misc/systemkeys/hide_my_applist_*/config.json` | `system:system` | `0600` | 旧版 HMA 的 hook 配置，内容与应用配置一致 |
 | `/data/adb/hma_autoapply/config.sh` | `root:root` | 默认 | 模块配置 |
 | `/data/adb/hma_autoapply/managed.txt` | `root:root` | 默认 | 托管清单：本模块写入模板 `appList` 的包名，便于审计 |
 | `/data/adb/hma_autoapply/managed.scope.txt` | `root:root` | 默认 | 托管清单：本模块写入 `scope` 的包名 |
 | `/data/adb/hma_autoapply/seen.txt` | `root:root` | 默认 | 曾出现过的包名历史，供排查用，不参与回收判定 |
 | `/data/adb/hma_autoapply/tpl-backup.txt` | `root:root` | 默认 | 当前模板黑名单的最近一次非空快照，供 `shield restore` 恢复 |
+| `/data/adb/hma_autoapply/rescan-backup.json` | `root:root` | 默认 | `rescan` 执行前的完整配置备份 |
 | `/data/adb/hma_autoapply/log.txt` | `root:root` | 默认 | 运行日志 |
 | `/data/adb/modules/hma_autoapply/webroot/status.js` | `root:root` | `0644` | 状态快照，WebView 可读 |

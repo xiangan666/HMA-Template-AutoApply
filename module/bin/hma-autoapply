@@ -22,11 +22,13 @@
 #   hma-autoapply templates [--json]
 #   hma-autoapply set <template|interval|enable|notify|shield|shield_deep|shield_prune|skip|mode> <value>
 #   hma-autoapply shield [list|scan|apply|prune|restore] [--deep|--weak] [包名...]
+#   hma-autoapply migrate-oss          # 旧版 HMA 配置导入 HMA-OSS 模块目录
+#   hma-autoapply rescan               # 清空模板，扫描全部应用，重建黑名单与作用域
 #   hma-autoapply apply <pkg...> | unapply <pkg...>
 #   hma-autoapply use-template <名> | baseline [reset] | protect [list|add|del]
 #   hma-autoapply log [n] | version
 # ============================================================
-VERSION="1.2.4"
+VERSION="1.3.0"
 # ------------------------------------------------------------
 # root / LSPosed 识别：命中项写入当前模板的 appList（黑名单），
 # 不写入 scope，也不对它们套用模板。
@@ -37,15 +39,24 @@ VERSION="1.2.4"
 SHIELD_ROOT="me.weishu.kernelsu com.sukisu.ultra com.rifsxd.ksunext com.topjohnwu.magisk io.github.vvb2060.magisk me.bmax.apatch io.github.a13e300.ksuwebui eu.chainfire.supersu com.koushikdutta.superuser com.noshufou.android.su com.kingroot.kinguser com.kingo.root com.baidu.root com.qihoo.root com.zachspong.temproot com.geohot.towelroot org.sufficientlysecure.rootcommands"
 SHIELD_LSP="org.lsposed.manager org.lsposed.lspatch org.lsposed.lspd de.robv.android.xposed.installer org.meowcat.edxposed.manager me.weishu.exp me.simplehook lin.xposed top.hookvip.pro cn.kwaiching.hook vn.kwaiching.tao com.padi.hook.hookqq io.github.qauxv"
 SHIELD_VIRT="io.va.exposed com.vmos.pro com.vphonegaga.titan com.lbe.parallel.intl com.excelliance.dualaid com.clone.android.dual.space com.parallel.space.lite com.lody.virtual"
-SHIELD_TOOL="moe.shizuku.privileged.api com.coderstory.toolkit com.lerist.fakelocation com.modify.installer com.byyoung.setting com.sevtinge.hyperceiler com.wn.app.np icu.nullptr.applistdetector io.github.vvb2060.mahoshojo io.github.vvb2060.magiskdetector wu.zygisk.detector com.zhenxi.hunter me.neko.fckvip cc.ioctl.tmoe com.tsng.hidemyapplist com.tsng.pzyhrx.hma cn.geektang.privacyspace github.tornaco.android.thanos nep.timeline.freezer cn.myflv.noactive com.hchen.appretention me.gm.cleaner com.termux com.omarea.vtools bin.mt.plus com.luckyzyx.luckytool com.silverlab.app.deviceidchanger.free com.xayah.databackup.foss"
+SHIELD_TOOL="moe.shizuku.privileged.api com.coderstory.toolkit com.lerist.fakelocation com.modify.installer com.byyoung.setting com.sevtinge.hyperceiler com.wn.app.np icu.nullptr.applistdetector io.github.vvb2060.mahoshojo io.github.vvb2060.magiskdetector wu.zygisk.detector com.zhenxi.hunter me.neko.fckvip cc.ioctl.tmoe com.tsng.hidemyapplist com.tsng.pzyhrx.hma cn.geektang.privacyspace github.tornaco.android.thanos nep.timeline.freezer cn.myflv.noactive com.hchen.appretention me.gm.cleaner com.termux com.omarea.vtools org.frknkrc44.hma_oss bin.mt.plus com.luckyzyx.luckytool com.silverlab.app.deviceidchanger.free com.xayah.databackup.foss"
 DATA="/data/adb/hma_autoapply"
 CONF="$DATA/config.sh"
 LOGF="$DATA/log.txt"
 PIDF="$DATA/pid"
 CFG_REAL="/data/user/0/com.tsng.hidemyapplist/files/config.json"
 CFG_ALT="/proc/1/root/data/user/0/com.tsng.hidemyapplist/files/config.json"
+# HMA-OSS 以 KSU / Zygisk 模块运行时由 system_server 直接读该目录下的 config.json
+CFG_OSS_GLOB="/data/misc/hide_my_applist_*/config.json"
+HOST="hma"
 DEFAULT_TPL="yh黑名单"
-PROTECT_DEFAULT="com.miui.home com.android.launcher3 com.google.android.apps.nexuslauncher com.android.systemui com.android.settings com.android.shell com.android.permissioncontroller com.google.android.permissioncontroller com.miui.securitycenter me.weishu.kernelsu com.sukisu.ultra org.lsposed.manager com.tsng.hidemyapplist me.bmax.apatch com.topjohnwu.magisk"
+PROTECT_DEFAULT="com.miui.home com.android.launcher3 com.google.android.apps.nexuslauncher com.android.systemui com.android.settings com.android.shell com.android.permissioncontroller com.google.android.permissioncontroller com.miui.securitycenter me.weishu.kernelsu com.sukisu.ultra org.lsposed.manager com.tsng.hidemyapplist org.frknkrc44.hma_oss me.bmax.apatch com.topjohnwu.magisk"
+
+# 宿主管理器（旧版 HMA / HMA-OSS）必须常在保护名单，老配置里缺失时补上
+protect_fix() {
+    case " $PROTECT_PKGS " in *" org.frknkrc44.hma_oss "*) ;; *) PROTECT_PKGS="$PROTECT_PKGS org.frknkrc44.hma_oss" ;; esac
+    case " $PROTECT_PKGS " in *" com.tsng.hidemyapplist "*) ;; *) PROTECT_PKGS="$PROTECT_PKGS com.tsng.hidemyapplist" ;; esac
+}
 
 mkdir -p "$DATA" 2>/dev/null
 [ -f "$CONF" ] || cat > "$CONF" <<EOC
@@ -63,6 +74,7 @@ PROTECT_PKGS="$PROTECT_DEFAULT"
 EOC
 
 . "$CONF" 2>/dev/null
+protect_fix
 [ -n "$ENABLE" ] || ENABLE=1
 [ -n "$TEMPLATE" ] || TEMPLATE="$DEFAULT_TPL"
 [ -n "$INTERVAL" ] || INTERVAL=8
@@ -93,16 +105,54 @@ EOC
 log() { echo "$(date '+%F %T') $*" >> "$LOGF" 2>/dev/null; }
 
 resolve_cfg() {
+    HOST="hma"
     if [ -n "$CFG_FILE" ]; then
         CFG="$CFG_FILE"
-    elif [ -f "$CFG_REAL" ]; then
+        case "$CFG" in /data/misc/hide_my_applist_*) HOST="oss" ;; esac
+        return 0
+    fi
+    oss_cfg=$(ls $CFG_OSS_GLOB 2>/dev/null | head -n 1)
+    if [ -n "$oss_cfg" ]; then
+        CFG="$oss_cfg"
+        HOST="oss"
+        return 0
+    fi
+    if [ -f "$CFG_REAL" ]; then
         CFG="$CFG_REAL"
     else
         CFG="$CFG_ALT"
     fi
 }
 
-scope_keys() { sed 's/.*"scope":{//' "$1" 2>/dev/null | tr ',' '\n' | grep -o '^"[^"]*":{' | sed 's/^"//; s/":{$//'; }
+# 逐字符解析 scope 顶层键：HMA-OSS 的条目含嵌套对象（extraSettings 等），
+# 按逗号切分会把内层字段误当成包名，这里按括号配平扫描。
+scope_keys() {
+    awk '
+    {
+        p = index($0, "\"scope\":{")
+        if (p == 0) next
+        rest = substr($0, p + 9)
+        n = length(rest); i = 1; depth = 0
+        while (i <= n) {
+            c = substr(rest, i, 1)
+            if (c == "\"") {
+                j = i + 1; s = ""; esc = 0
+                while (j <= n) {
+                    ch = substr(rest, j, 1)
+                    if (esc) { s = s ch; esc = 0; j++; continue }
+                    if (ch == "\\") { s = s ch; esc = 1; j++; continue }
+                    if (ch == "\"") break
+                    s = s ch; j++
+                }
+                if (depth == 0 && s ~ /\./) print s
+                i = j + 1; continue
+            }
+            if (c == "{") { depth++; i++; continue }
+            if (c == "}") { if (depth == 0) break; depth--; i++; continue }
+            i++
+        }
+    }' "$1" 2>/dev/null
+}
 
 templates_list() { grep -o '"[^"]*":{"isWhitelist"' "$1" 2>/dev/null | sed 's/":{"isWhitelist"//; s/^"//'; }
 
@@ -137,8 +187,7 @@ add_entries() {
     ' "$CFG" > "$DATA/.tmp.json" 2>/dev/null
     [ -s "$DATA/.tmp.json" ] || { log "write fail: batch $ae_n"; return 1; }
     cat "$DATA/.tmp.json" > "$CFG"
-    chown u0_a353:u0_a353 "$CFG" 2>/dev/null
-    chmod 600 "$CFG" 2>/dev/null
+    own_cfg
     publish_sys
     cat "$DATA/managed.scope.txt" "$ae_file" 2>/dev/null | grep -v '^$' | sort -u > "$DATA/.ms.tmp" 2>/dev/null
     mv -f "$DATA/.ms.tmp" "$DATA/managed.scope.txt" 2>/dev/null
@@ -149,7 +198,22 @@ add_entries() {
 # HMA 给 hook 用的系统配置（目标应用进程实际读取这份）
 hook_cfgs() { ls /data/misc/systemkeys/hide_my_applist_*/config.json 2>/dev/null; }
 
+# HMA 应用配置属主是应用 uid；HMA-OSS 由 system_server 读取，必须是 system:system 0600
+own_cfg() {
+    if [ "$HOST" = "oss" ]; then
+        chown system:system "$CFG" 2>/dev/null
+    else
+        chown u0_a353:u0_a353 "$CFG" 2>/dev/null
+    fi
+    chmod 600 "$CFG" 2>/dev/null
+}
+
 publish_sys() {
+    if [ "$HOST" = "oss" ]; then
+        # HMA-OSS 的 system_server 用 FileObserver 监听 config.json，落盘即热加载
+        log "publish: hma-oss $CFG"
+        return 0
+    fi
     hcs=$(hook_cfgs)
     [ -n "$hcs" ] || return 0
     for hf in $hcs; do
@@ -219,8 +283,7 @@ add_entry() {
     sed "s|\"scope\":{|\"scope\":{\"$ap\":{\"applyTemplates\":[\"$TEMPLATE\"],\"useWhitelist\":false,\"aggressiveFilter\":false,\"excludeSystemApps\":true,\"extraAppList\":[]},|" "$CFG" > "$DATA/.tmp.json" 2>/dev/null
     [ -s "$DATA/.tmp.json" ] || { log "write fail: $ap"; return 1; }
     cat "$DATA/.tmp.json" > "$CFG"
-    chown u0_a353:u0_a353 "$CFG" 2>/dev/null
-    chmod 600 "$CFG" 2>/dev/null
+    own_cfg
     publish_sys
     list_add "$DATA/managed.scope.txt" "$ap"
     log "add: $ap -> $TEMPLATE"
@@ -230,34 +293,77 @@ add_entry() {
 # 从作用域批量删除包名：一次重写配置、一次 publish。
 #   $1 名单文件（每行一个包名）
 # 逐条重写会每条触发一次 hook 配置同步，几十条就能拖到十几秒。
+# 删除 scope 中的指定包名：按括号配平整条摘除，兼容 HMA-OSS 的嵌套对象
 del_entries() {
     de_file="$1"
     [ -s "$de_file" ] || return 1
-    set --
-    while IFS= read -r de_pkg; do
-        [ -n "$de_pkg" ] || continue
-        set -- "$@" -e "s|\"$de_pkg\":{[^}]*},||" -e "s|,\"$de_pkg\":{[^}]*}||"
-    done < "$de_file"
-    [ "$#" -gt 0 ] || return 1
-    sed "$@" "$CFG" > "$DATA/.tmp.json" 2>/dev/null
+    [ -f "$CFG" ] || return 1
+    awk -v df="$de_file" -v out="$DATA/.tmp.json" '
+    BEGIN { while ((getline d < df) > 0) if (d != "") del[d] = 1 }
+    {
+        line = $0
+        p = index(line, "\"scope\":{")
+        if (p == 0) exit 2
+        head = substr(line, 1, p + 8)
+        rest = substr(line, p + 9)
+        n = length(rest); i = 1; depth = 0; cnt = 0; key = ""; kstart = 0; closed = 0
+        while (i <= n) {
+            c = substr(rest, i, 1)
+            if (c == "\"") {
+                j = i + 1; s = ""; esc = 0
+                while (j <= n) {
+                    ch = substr(rest, j, 1)
+                    if (esc) { s = s ch; esc = 0; j++; continue }
+                    if (ch == "\\") { s = s ch; esc = 1; j++; continue }
+                    if (ch == "\"") break
+                    s = s ch; j++
+                }
+                if (depth == 0) { key = s; kstart = i }
+                i = j + 1; continue
+            }
+            if (c == "{") { depth++; i++; continue }
+            if (c == "}") {
+                if (depth == 0) { closed = i; break }
+                depth--
+                if (depth == 0 && key != "") {
+                    cnt++
+                    KEY[cnt] = key
+                    TXT[cnt] = substr(rest, kstart, i - kstart + 1)
+                    key = ""
+                }
+                i++; continue
+            }
+            i++
+        }
+        if (closed == 0) exit 3
+        res = head
+        sep = ""
+        for (k = 1; k <= cnt; k++) {
+            if (KEY[k] in del) continue
+            res = res sep TXT[k]
+            sep = ","
+        }
+        res = res substr(rest, closed)
+        print res > out
+    }' "$CFG" 2>/dev/null || return 1
     [ -s "$DATA/.tmp.json" ] || return 1
     cat "$DATA/.tmp.json" > "$CFG"
-    chown u0_a353:u0_a353 "$CFG" 2>/dev/null
-    chmod 600 "$CFG" 2>/dev/null
+    own_cfg
     publish_sys
     # 托管清单与日志都批量处理：逐条 grep/date 会为每个包名起进程。
     if [ -s "$DATA/managed.scope.txt" ]; then
         grep -vxF -f "$de_file" "$DATA/managed.scope.txt" > "$DATA/.ms.tmp" 2>/dev/null
         mv -f "$DATA/.ms.tmp" "$DATA/managed.scope.txt" 2>/dev/null || rm -f "$DATA/.ms.tmp"
     fi
-    de_ts=$(date '+%F %T')
-    while IFS= read -r de_pkg; do
-        [ -n "$de_pkg" ] || continue
-        printf '%s del: %s\n' "$de_ts" "$de_pkg" >> "$LOGF" 2>/dev/null
-    done < "$de_file"
+    if [ "$DEL_QUIET" != "1" ]; then
+        de_ts=$(date '+%F %T')
+        while IFS= read -r de_pkg; do
+            [ -n "$de_pkg" ] || continue
+            printf '%s del: %s\n' "$de_ts" "$de_pkg" >> "$LOGF" 2>/dev/null
+        done < "$de_file"
+    fi
     return 0
 }
-
 del_entry() {
     [ -n "$1" ] || return 1
     printf '%s\n' "$1" > "$DATA/.del.one"
@@ -277,32 +383,44 @@ shield_classify() {
         *magisk* | *kernelsu* | *ksunext* | *sukisu* | *apatch* | *supersu* | *kingroot* | *ksuwebui*) echo root ;;
         *virtualxposed* | *vmos* | *vphonegaga* | *parallel*intl* | *dualaid*) echo virt ;;
         *lsposed* | *lspatch* | *lspd* | *xposed* | *edxposed* | *zygisk* | *riru* | *taichi*) echo lsp ;;
+        bin.mt.*) echo tool ;;
+        *gametools* | *game.tools* | *modmenu* | *cheat*) echo tool ;;
         *shizuku*) echo tool ;;
         *) return 1 ;;
     esac
 }
 
 # 慢速探测：读 APK 的 Xposed 声明与授权权限；输出 类别:依据
-# 慢速探测：APK 的 Xposed 声明、模块元数据与授权权限
-#   强信号：xposed_init / META-INF/xposed / manifest 声明 / ACCESS_SUPERUSER
+# 慢速探测：APK 内嵌 Hook 库、Xposed 声明与授权权限；输出 类别:依据
+#   强信号：lib(lsplant|sandhook|dobby|substrate|frida|lspd|xposed)*.so、
+#           assets/xposed_init、META-INF/xposed/、manifest 声明、ACCESS_SUPERUSER
 #   弱信号（lsp?）：仅 dex 引用 XposedBridge，供人工确认，不自动写入
+# 本函数在「stdin 已重定向为包名列表」的循环里调用，外部命令一律显式 </dev/null，
+# 否则 pm 会读走循环输入，后续包名被整段吞掉（表现为深度探测从不命中）。
 shield_probe_apk() {
-    sp_apk=$(pm path "$1" 2>/dev/null | sed -n '1s/^package://p')
+    sp_apk=$(pm path "$1" 2>/dev/null </dev/null | sed -n '1s/^package://p')
     [ -n "$sp_apk" ] || return 1
-    sp_list=$(unzip -l "$sp_apk" 2>/dev/null)
-    if printf '%s\n' "$sp_list" | grep -qE 'assets/xposed_init|META-INF/xposed/'; then
+    sp_list="${DATA:-${TMPDIR:-/tmp}}/.probe.list"
+    unzip -l "$sp_apk" 2>/dev/null </dev/null > "$sp_list"
+    [ -s "$sp_list" ] || return 1
+    # 内嵌 Hooking / 注入库，APK 清单可能上百 KB，用文件而非变量传给 grep
+    if grep -qE 'lib/[^/]+/lib(lsplant|sandhook|dobby|substrate|frida|lspd|xposed)[^/]*\.so' "$sp_list"; then
+        echo 'lsp:lib'
+        return 0
+    fi
+    if grep -qE 'assets/xposed_init|META-INF/xposed/' "$sp_list"; then
         echo 'lsp:apk'
         return 0
     fi
-    if unzip -p "$sp_apk" AndroidManifest.xml 2>/dev/null | grep -aqE 'xposedmodule|xposedminversion|xposedsharedprefs'; then
+    if unzip -p "$sp_apk" AndroidManifest.xml 2>/dev/null </dev/null | grep -aqE 'xposedmodule|xposedminversion|xposedsharedprefs'; then
         echo 'lsp:manifest'
         return 0
     fi
-    if dumpsys package "$1" 2>/dev/null | grep -q 'android.permission.ACCESS_SUPERUSER'; then
+    if dumpsys package "$1" 2>/dev/null </dev/null | grep -q 'android.permission.ACCESS_SUPERUSER'; then
         echo 'root:perm'
         return 0
     fi
-    if [ "$SHIELD_WEAK" = "1" ] && unzip -p "$sp_apk" 'classes*.dex' 2>/dev/null | grep -aq 'de/robv/android/xposed/XposedBridge'; then
+    if [ "$SHIELD_WEAK" = "1" ] && unzip -p "$sp_apk" 'classes*.dex' 2>/dev/null </dev/null | grep -aq 'de/robv/android/xposed/XposedBridge'; then
         echo 'lsp?:dex'
         return 0
     fi
@@ -379,8 +497,7 @@ tpl_add_apps() {
         }' "$CFG" > "$DATA/.tmp.json" 2>/dev/null || return 1
     [ -s "$DATA/.tmp.json" ] || return 1
     cat "$DATA/.tmp.json" > "$CFG"
-    chown u0_a353:u0_a353 "$CFG" 2>/dev/null
-    chmod 600 "$CFG" 2>/dev/null
+    own_cfg
     ta_after=$(applist_count "$CFG")
     if [ "$ta_after" -le "$ta_before" ]; then
         log "shield: 模板写入后条目未增加 ($ta_before -> $ta_after)"
@@ -435,8 +552,7 @@ tpl_del_apps() {
         }' "$CFG" > "$DATA/.tmp.json" 2>/dev/null || return 1
     [ -s "$DATA/.tmp.json" ] || return 1
     cat "$DATA/.tmp.json" > "$CFG"
-    chown u0_a353:u0_a353 "$CFG" 2>/dev/null
-    chmod 600 "$CFG" 2>/dev/null
+    own_cfg
     td_after=$(applist_count "$CFG")
     if [ "$td_after" -ge "$td_before" ]; then
         log "shield: 模板删除后条目未减少 ($td_before -> $td_after)"
@@ -499,6 +615,22 @@ prune_pkgs() {
     printf '已清理 %s 条模板条目、%s 条作用域条目：%s\n' \
         "$pp_t" "$pp_s" "$(tr '\n' ' ' < "$DATA/.prune.tpl")"
     rmdir "$pp_lock" 2>/dev/null
+    return 0
+}
+
+# 黑名单成员不再套用模板：模板 appList 里的包从作用域移除
+scope_drop_tpl() {
+    [ -f "$CFG" ] || return 0
+    tpl_applist_raw | tr ',' '\n' | sed 's/^"//; s/"$//' | grep -v '^$' | sort -u > "$DATA/.tpl.list"
+    [ -s "$DATA/.tpl.list" ] || return 0
+    scope_keys "$CFG" | sort -u > "$DATA/.scope.now"
+    [ -s "$DATA/.scope.now" ] || return 0
+    comm -12 "$DATA/.tpl.list" "$DATA/.scope.now" > "$DATA/.tpl.inscope" 2>/dev/null
+    [ -s "$DATA/.tpl.inscope" ] || return 0
+    sd_n=$(line_count "$DATA/.tpl.inscope")
+    if del_entries "$DATA/.tpl.inscope"; then
+        log "shield: 从作用域移除黑名单应用 $sd_n 个"
+    fi
     return 0
 }
 
@@ -591,6 +723,103 @@ shield_restore() {
     return 1
 }
 
+# 把旧版 HMA（LSPosed）配置导入 HMA-OSS 的模块数据目录
+do_migrate_oss() {
+    src=""
+    if [ -f "$CFG_REAL" ]; then
+        src="$CFG_REAL"
+    else
+        src=$(ls /data/misc/systemkeys/hide_my_applist_*/config.json 2>/dev/null | head -n 1)
+    fi
+    if [ -z "$src" ]; then
+        echo "未找到旧版 HMA 配置" >&2
+        return 1
+    fi
+    oss_dir=$(ls -d /data/misc/hide_my_applist_* 2>/dev/null | head -n 1)
+    if [ -z "$oss_dir" ]; then
+        echo "HMA-OSS 数据目录不存在，请先打开一次 HMA-OSS" >&2
+        return 1
+    fi
+    dst="$oss_dir/config.json"
+    if [ -s "$dst" ]; then
+        echo "HMA-OSS 配置已存在: $dst"
+        return 0
+    fi
+    cat "$src" > "$dst" || { echo "写入失败: $dst" >&2; return 1; }
+    chown system:system "$dst" 2>/dev/null
+    chmod 600 "$dst" 2>/dev/null
+    log "migrate-oss: $src -> $dst"
+    echo "已导入 $(applist_count "$dst") 条模板与 $(scope_keys "$dst" | wc -l) 条作用域"
+    echo "重启设备后 HMA-OSS 才会加载该配置"
+}
+
+# 一键重建：清空当前模板，扫描全部已装第三方应用，重分黑名单与作用域
+# 系统应用与保护名单跳过；黑名单成员不进入作用域。
+do_rescan() {
+    resolve_cfg
+    if [ ! -f "$CFG" ]; then
+        echo "HMA 配置尚未就绪: $CFG" >&2
+        return 1
+    fi
+    installed_list > "$DATA/.rs.installed"
+    rs_n=$(line_count "$DATA/.rs.installed")
+    if [ "$rs_n" -lt 30 ]; then
+        echo "安装列表异常（$rs_n 条），已中止" >&2
+        log "rescan: 安装列表异常（$rs_n 条），中止"
+        return 1
+    fi
+    system_list > "$DATA/.rs.sys"
+    rs_s=$(line_count "$DATA/.rs.sys")
+    if [ "$rs_s" -lt 50 ]; then
+        echo "系统应用列表异常（$rs_s 条），已中止" >&2
+        log "rescan: 系统列表异常（$rs_s 条），中止"
+        return 1
+    fi
+    rs_skip_sys=$(filter_out "$DATA/.rs.installed" "$DATA/.rs.sys" "$DATA/.rs.cand")
+    rs_cand=$(line_count "$DATA/.rs.cand")
+    if [ "$rs_cand" -eq 0 ]; then
+        echo "没有可处理的第三方应用" >&2
+        return 1
+    fi
+    # 识别范围是全部第三方应用，含保护名单里的管理器；保护只决定「不进作用域」
+    cp "$DATA/.rs.cand" "$DATA/.rs.detect"
+    echo "识别中（深度探测，含 APK 库特征）…"
+    shield_scan_list 1 "$DATA/.rs.detect" > "$DATA/.rs.hits"
+    cut -f1 "$DATA/.rs.hits" | sort -u > "$DATA/.rs.black"
+    : > "$DATA/.rs.protect"
+    for rs_p in $PROTECT_PKGS; do printf '%s\n' "$rs_p" >> "$DATA/.rs.protect"; done
+    sort -u "$DATA/.rs.protect" -o "$DATA/.rs.protect" 2>/dev/null
+    rs_skip_prot=$(filter_out "$DATA/.rs.cand" "$DATA/.rs.protect" "$DATA/.rs.cand2")
+    mv -f "$DATA/.rs.cand2" "$DATA/.rs.cand" 2>/dev/null
+    comm -23 "$DATA/.rs.cand" "$DATA/.rs.black" > "$DATA/.rs.scope" 2>/dev/null
+    rs_b=$(line_count "$DATA/.rs.black")
+    rs_o=$(line_count "$DATA/.rs.scope")
+    cp "$CFG" "$DATA/rescan-backup.json" 2>/dev/null || :
+    tpl_snapshot
+    rs_old=$(tpl_applist_raw | tr ',' '\n' | sed 's/^"//; s/"$//' | grep -v '^$')
+    if [ -n "$rs_old" ]; then
+        tpl_del_apps $rs_old || { echo "清空模板失败，已中止" >&2; return 1; }
+    fi
+    if [ "$rs_b" -gt 0 ]; then
+        tpl_add_apps $(tr '\n' ' ' < "$DATA/.rs.black") || { echo "写入黑名单失败，备份在 $DATA/rescan-backup.json" >&2; return 1; }
+    fi
+    scope_keys "$CFG" | sort -u > "$DATA/.rs.oldscope"
+    if [ -s "$DATA/.rs.oldscope" ]; then
+        DEL_QUIET=1
+        del_entries "$DATA/.rs.oldscope"
+        DEL_QUIET=0
+    fi
+    if [ "$rs_o" -gt 0 ]; then
+        add_entries "$DATA/.rs.scope" || { echo "写入作用域失败，备份在 $DATA/rescan-backup.json" >&2; return 1; }
+    fi
+    cp "$DATA/.rs.installed" "$DATA/known.txt" 2>/dev/null || :
+    seen_merge "$DATA/.rs.installed"
+    write_status_js
+    log "rescan: 已装 $rs_n 黑名单 $rs_b 作用域 $rs_o 跳过系统 $rs_skip_sys 保护 $rs_skip_prot"
+    echo "重建完成：已装 $rs_n | 系统跳过 $rs_skip_sys | 保护跳过 $rs_skip_prot | 黑名单 $rs_b | 作用域 $rs_o"
+    echo "备份: $DATA/rescan-backup.json"
+}
+
 # shield 子命令入口
 do_shield() {
     ds_sub="${1:-scan}"
@@ -675,6 +904,7 @@ do_shield() {
         if tpl_add_apps $ds_add; then
             log "shield apply:$ds_add"
             echo "已写入黑名单:$ds_add"
+            scope_drop_tpl
         else
             echo "写入黑名单失败，原配置未被覆盖" >&2
             return 1
@@ -718,6 +948,15 @@ sync_once() {
     seen_merge "$DATA/installed.txt"
     system_list > "$DATA/system.txt"
     scope_keys "$CFG" | sort -u > "$DATA/in_scope.txt"
+    # 保护名单（含 HMA-OSS 管理器自身）绝不出现在作用域；旧配置迁移后也在这里纠正
+    : > "$DATA/.protect.early"
+    for cp_pkg in $PROTECT_PKGS; do printf '%s\n' "$cp_pkg" >> "$DATA/.protect.early"; done
+    sort -u "$DATA/.protect.early" -o "$DATA/.protect.early" 2>/dev/null
+    if [ -s "$DATA/.protect.early" ] && grep -qxF -f "$DATA/.protect.early" "$DATA/in_scope.txt" 2>/dev/null; then
+        del_entries "$DATA/.protect.early"
+        scope_keys "$CFG" | sort -u > "$DATA/in_scope.txt"
+        log "protect: 已从作用域移除保护名单条目"
+    fi
 
     if [ ! -s "$DATA/known.txt" ]; then
         cp "$DATA/installed.txt" "$DATA/known.txt" 2>/dev/null || :
@@ -776,15 +1015,23 @@ sync_once() {
         skip_usr=$(filter_out "$DATA/.apply.step" "$DATA/.skip.list" "$DATA/.apply.list")
     fi
 
+    # 黑名单（root/LSP/hiding 工具）不套用模板：先从候选里剔除
+    tpl_applist_raw | tr ',' '\n' | sed 's/^"//; s/"$//' | grep -v '^$' | sort -u > "$DATA/.tpl.list"
+    if [ -s "$DATA/.tpl.list" ] && [ -s "$DATA/.apply.list" ]; then
+        cp "$DATA/.apply.list" "$DATA/.apply.step"
+        skip_shield=$((skip_shield + $(filter_out "$DATA/.apply.step" "$DATA/.tpl.list" "$DATA/.apply.list")))
+    fi
     if [ -s "$DATA/.shield.new" ]; then
         cp "$DATA/.apply.list" "$DATA/.apply.step"
-        skip_shield=$(filter_out "$DATA/.apply.step" "$DATA/.shield.new" "$DATA/.apply.list")
+        skip_shield=$((skip_shield + $(filter_out "$DATA/.apply.step" "$DATA/.shield.new" "$DATA/.apply.list")))
     fi
 
     if [ -s "$DATA/.apply.list" ] && add_entries "$DATA/.apply.list"; then
         cnt=$(line_count "$DATA/.apply.list")
         cat "$DATA/.apply.list" >> "$DATA/missing.txt"
     fi
+
+    scope_drop_tpl
 
     if [ "$SHIELD_PRUNE" = "1" ] && [ -s "$DATA/.removed.raw" ]; then
         pr_out=$(prune_pkgs "$DATA/.removed.raw")
@@ -819,6 +1066,7 @@ do_daemon() {
     trap 'log "daemon exit pid=$$"; rm -f "$PIDF"; exit 0' INT TERM HUP
     while : ; do
         . "$CONF" 2>/dev/null
+        protect_fix
         [ -n "$INTERVAL" ] || INTERVAL=8
         [ -n "$MODE" ] || MODE=incremental
         [ "$ENABLE" = "1" ] && sync_once >/dev/null 2>&1
@@ -875,10 +1123,10 @@ status_json() {
     tj=""
     for t in $(templates_list "$CFG"); do tj="$tj\"$t\","; done
     tj=$(printf '%s' "$tj" | sed 's/,$//')
-    printf '{"version":"%s","running":%s,"pid":%s,"enable":%s,"mode":"%s","template":"%s","interval":%s,"notify":%s,"shield":%s,"shield_deep":%s,"shield_prune":%s,"managed":%s,"skip":"%s","installed":%s,"scoped":%s,"applist":%s,"baseline":%s,"protect":"%s","templates":[%s]}' \
+    printf '{"version":"%s","running":%s,"pid":%s,"enable":%s,"mode":"%s","template":"%s","interval":%s,"notify":%s,"shield":%s,"shield_deep":%s,"shield_prune":%s,"managed":%s,"skip":"%s","installed":%s,"scoped":%s,"applist":%s,"baseline":%s,"protect":"%s","host":"%s","templates":[%s]}' \
         "$VERSION" "$rs" "$pd" "$ENABLE" "$MODE" "$TEMPLATE" "$INTERVAL" "$NOTIFY" "$SHIELD" "$SHIELD_DEEP" "$SHIELD_PRUNE" \
         "$( [ -f "$DATA/managed.txt" ] && wc -l < "$DATA/managed.txt" || echo 0 )" \
-        "$SKIP_PKGS" "$inst" "$scoped" "$(applist_count "$CFG")" "$base" "$PROTECT_PKGS" "$tj"
+        "$SKIP_PKGS" "$inst" "$scoped" "$(applist_count "$CFG")" "$base" "$PROTECT_PKGS" "$HOST" "$tj"
 }
 
 # 给 WebView 用的静态快照：webroot/status.js -> window.HMA_STATUS
@@ -903,6 +1151,7 @@ do_status() {
     echo "开关    : ENABLE=$ENABLE"
     echo "工作模式: $MODE$([ "$MODE" = "incremental" ] && echo '（只处理基线之后新装的应用）' || echo '（全量套用已装应用）')"
     echo "当前模板: $TEMPLATE（模板隐藏条目 $(applist_count "$CFG") 个）"
+    echo "运行宿主: $([ "$HOST" = "oss" ] && echo 'HMA-OSS（模块模式）' || echo 'HMA（LSPosed）')"
     echo "轮询间隔: ${INTERVAL}s"
     echo "通知提示: NOTIFY=$NOTIFY"
     echo "识别名单: SHIELD=$SHIELD / SHIELD_DEEP=$SHIELD_DEEP（root/LSP 类新装应用自动写入模板黑名单）"
@@ -928,8 +1177,7 @@ do_use_template() {
     sed "s|\"applyTemplates\":\[\"[^\"]*\"\]|\"applyTemplates\":[\"$new\"]|g" "$CFG" > "$DATA/.tmp.json" 2>/dev/null
     if [ -s "$DATA/.tmp.json" ]; then
         cat "$DATA/.tmp.json" > "$CFG"
-        chown u0_a353:u0_a353 "$CFG" 2>/dev/null
-        chmod 600 "$CFG" 2>/dev/null
+        own_cfg
     fi
     TEMPLATE="$new"
     save_conf
@@ -1045,6 +1293,8 @@ case "$1" in
         ;;
     use-template) do_use_template "$2" ;;
     publish | sync-hook) resolve_cfg; publish_sys; echo "应用配置已同步到 hook 配置" ;;
+    migrate-oss) do_migrate_oss ;;
+    rescan) do_rescan ;;
     shield) shift; do_shield "$@"; exit $? ;;
     version) echo "$VERSION" ;;
     *)
@@ -1058,6 +1308,8 @@ case "$1" in
         echo "  prune  清理不在安装列表中的条目"
         echo "  restore 从快照恢复黑名单，可指定包名"
         echo "apply <pkg...> | unapply <pkg...> | use-template <名> | log [n]"
+        echo "migrate-oss  把旧版 HMA 配置导入 HMA-OSS 模块目录"
+        echo "rescan       清空模板，扫描全部应用，重建黑名单与作用域"
         ;;
 esac
 exit 0

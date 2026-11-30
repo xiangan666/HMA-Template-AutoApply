@@ -325,6 +325,174 @@ test('sync 在安装列表过少时跳过本轮，不清空基线', () => {
   assert.match(src, /安装列表异常（\$sy_n 条），跳过本轮/, 'sync 应有跳过日志');
   assert.match(src, /保留旧 known\.txt/, 'known.txt 只在名单可信时覆盖');
 });
+
+// 构造宿主解析环境：存在 HMA-OSS 配置时应优先选中并标记 host=oss
+function resolveHost({ oss = false, legacy = false, cfgFile = '' }) {
+  const dir = mkdtempSync(join(__dirname, '.tmp-'));
+  try {
+    if (oss) {
+      require('node:fs').mkdirSync(join(dir, 'hide_my_applist_test'), { recursive: true });
+      require('node:fs').writeFileSync(join(dir, 'hide_my_applist_test', 'config.json'), '{"templates":{},"scope":{}}', 'utf8');
+    }
+    if (legacy) require('node:fs').writeFileSync(join(dir, 'legacy.json'), '{"templates":{},"scope":{}}', 'utf8');
+    const script = [
+      'CFG_FILE="$3"', 'CFG_REAL="$1/legacy.json"', 'CFG_ALT="$1/alt.json"',
+      'CFG_OSS_GLOB="$1/hide_my_applist_*/config.json"',
+      block('resolve_cfg'),
+      'resolve_cfg', 'printf "%s|%s\\n" "$HOST" "$CFG"',
+    ].join('\n') + '\n';
+    const out = execFileSync('sh', ['-c', script, 'sh', dir, '', cfgFile], { encoding: 'utf8' }).trim();
+    const [host, cfg] = out.split('|');
+    return { host, cfg };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('存在 HMA-OSS 配置时优先使用并标记 host=oss', () => {
+  const r = resolveHost({ oss: true, legacy: true });
+  assert.equal(r.host, 'oss');
+  assert.match(r.cfg, /hide_my_applist_test\/config\.json$/);
+});
+
+test('没有 HMA-OSS 配置时回落到旧版 HMA 路径', () => {
+  const r = resolveHost({ legacy: true });
+  assert.equal(r.host, 'hma');
+  assert.match(r.cfg, /legacy\.json$/);
+});
+
+test('CFG_FILE 指向 HMA-OSS 目录时同样标记 host=oss', () => {
+  const r = resolveHost({ cfgFile: '/data/misc/hide_my_applist_abc/config.json' });
+  assert.equal(r.host, 'oss');
+  assert.equal(r.cfg, '/data/misc/hide_my_applist_abc/config.json');
+});
+
+test('HMA-OSS 模式下发布只记日志，不复制 hook 配置', () => {
+  const dir = mkdtempSync(join(__dirname, '.tmp-'));
+  try {
+    const cfg = join(dir, 'config.json');
+    require('node:fs').writeFileSync(cfg, '{"templates":{},"scope":{}}', 'utf8');
+    const script = [
+      'HOST="oss"', 'CFG="$1"', 'LOGF="$1.log"',
+      'log() { printf "%s\\n" "$*" >> "$LOGF"; }',
+      'hook_cfgs() { printf "%s\\n" "$1/hook.json"; }',
+      block('publish_sys'),
+      'publish_sys',
+    ].join('\n') + '\n';
+    execFileSync('sh', ['-c', script, 'sh', cfg]);
+    assert.equal(require('node:fs').existsSync(join(dir, 'hook.json')), false, '不应写 hook 配置');
+    assert.match(require('node:fs').readFileSync(cfg + '.log', 'utf8'), /publish: hma-oss/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('嵌套对象的 scope 条目：统计与删除按括号配平', () => {
+  const dir = mkdtempSync(join(__dirname, '.tmp-'));
+  try {
+    const cfg = join(dir, 'config.json');
+    const entry = (tpl) => ({
+      useWhitelist: false,
+      excludeSystemApps: true,
+      applyTemplates: [tpl],
+      applyPresets: [],
+      extraSettings: { settingsList: [] },
+      extraAppList: [],
+    });
+    const before = {
+      configVersion: 95,
+      templates: { '示例': { isWhitelist: false, appList: ['com.x'] } },
+      scope: { 'com.a': entry('示例'), 'com.b': entry('示例') },
+    };
+    require('node:fs').writeFileSync(cfg, JSON.stringify(before), 'utf8');
+    require('node:fs').writeFileSync(join(dir, 'del'), 'com.a\n', 'utf8');
+    const script = [
+      'DATA="$1"', 'CFG="$2"', 'LOGF="$1/log"',
+      'log() { :; }', 'publish_sys() { :; }', 'own_cfg() { :; }',
+      block('scope_keys'), block('del_entries'),
+      'scope_keys "$CFG" | sort | tr "\\n" " "',
+      'del_entries "$1/del"',
+      'cat "$CFG"',
+    ].join('\n') + '\n';
+    const out = execFileSync('sh', ['-c', script, 'sh', dir, cfg], { encoding: 'utf8' });
+    const keys = out.slice(0, out.indexOf('{')).trim();
+    assert.equal(keys, 'com.a com.b', 'scope_keys 只应输出包名');
+    const after = JSON.parse(out.slice(out.indexOf('{')));
+    assert.deepEqual(Object.keys(after.scope), ['com.b']);
+    assert.deepEqual(after.scope['com.b'].applyTemplates, ['示例'], '嵌套字段应保留');
+    assert.deepEqual(after.scope['com.b'].extraSettings, { settingsList: [] });
+    assert.deepEqual(after.templates['示例'].appList, ['com.x']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('黑名单成员不套用模板：scope_drop_tpl 从作用域移除', () => {
+  const dir = mkdtempSync(join(__dirname, '.tmp-'));
+  try {
+    const cfg = join(dir, 'config.json');
+    const entry = () => ({ useWhitelist: false, applyTemplates: ['示例'], extraSettings: { settingsList: [] } });
+    const before = {
+      configVersion: 95,
+      templates: { '示例': { isWhitelist: false, appList: ['com.root.tool', 'com.lsp.manager'] } },
+      scope: { 'com.root.tool': entry(), 'com.lsp.manager': entry(), 'com.game': entry() },
+    };
+    require('node:fs').writeFileSync(cfg, JSON.stringify(before), 'utf8');
+    const script = [
+      'DATA="$1"', 'CFG="$2"', 'TEMPLATE="示例"', 'LOGF="$1/log"',
+      'log() { printf "%s\\n" "$*" >> "$LOGF"; }',
+      'publish_sys() { :; }', 'own_cfg() { :; }',
+      block('line_count'), block('scope_keys'), block('tpl_applist_raw'), block('del_entries'), block('scope_drop_tpl'),
+      'scope_drop_tpl',
+      'cat "$CFG"',
+    ].join('\n') + '\n';
+    const out = execFileSync('sh', ['-c', script, 'sh', dir, cfg], { encoding: 'utf8' });
+    const after = JSON.parse(out.slice(out.indexOf('{')));
+    assert.deepEqual(Object.keys(after.scope), ['com.game'], '黑名单应用应移出作用域');
+    assert.deepEqual(after.templates['示例'].appList, ['com.root.tool', 'com.lsp.manager'], '黑名单本身不变');
+    assert.match(require('node:fs').readFileSync(join(dir, 'log'), 'utf8'), /从作用域移除黑名单应用 2 个/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('管理器靠规则自动识别，不维护固定清单', () => {
+  const script = [
+    'SHIELD_ROOT="com.topjohnwu.magisk"',
+    'SHIELD_LSP="org.lsposed.manager"',
+    'SHIELD_VIRT=""',
+    'SHIELD_TOOL="org.frknkrc44.hma_oss"',
+    block('shield_classify'),
+    'for p in me.weishu.kernelsu org.lsposed.manager org.frknkrc44.hma_oss com.topjohnwu.magisk bin.mt.termex com.huluxia.gametools com.example.app; do',
+    '  printf "%s=%s\\n" "$p" "$(shield_classify "$p" || echo none)"',
+    'done',
+  ].join('\n') + '\n';
+  const out = execFileSync('sh', ['-c', script], { encoding: 'utf8' });
+  const got = {};
+  for (const line of out.trim().split('\n')) {
+    const [pkg, cat] = line.split('=');
+    got[pkg] = cat;
+  }
+  assert.equal(got['me.weishu.kernelsu'], 'root', 'KSU 管理器应识别为 root');
+  assert.equal(got['org.lsposed.manager'], 'lsp', 'LSPosed 管理器应识别为 lsp');
+  assert.equal(got['org.frknkrc44.hma_oss'], 'tool', 'HMA-OSS 管理器应识别为 tool');
+  assert.equal(got['com.topjohnwu.magisk'], 'root', 'Magisk 应识别为 root');
+  assert.equal(got['bin.mt.termex'], 'tool', 'MT 管理器家族应识别为 tool');
+  assert.equal(got['com.huluxia.gametools'], 'tool', '游戏修改工具应识别为 tool');
+  assert.equal(got['com.example.app'], 'none', '普通应用不入选');
+  assert.doesNotMatch(src, /HIDE_ALWAYS/, '不该再有写死的管理器黑名单');
+  assert.match(src, /lib\(lsplant\|sandhook\|dobby\|substrate\|frida\|lspd\|xposed\)/, '缺少内嵌 Hook 库探测');
+  assert.match(src, /shield_scan_list 1 "\$DATA\/\.rs\.detect"/, 'rescan 应做深度探测');
+});
+
+test('保护名单包含 HMA-OSS 管理器，sync 会清理作用域里的保护项', () => {
+  const line = src.match(/^PROTECT_DEFAULT="([^"]*)"/m);
+  assert.ok(line, '缺少 PROTECT_DEFAULT');
+  assert.ok(line[1].split(' ').includes('org.frknkrc44.hma_oss'), '保护名单应含 HMA-OSS');
+  assert.ok(line[1].split(' ').includes('com.tsng.hidemyapplist'), '保护名单应含旧版 HMA');
+  assert.match(src, /protect: 已从作用域移除保护名单条目/);
+  assert.match(src, /migrate-oss\) do_migrate_oss/);
+});
 test('批量删除作用域只同步一次 hook 配置', () => {
   const dir = mkdtempSync(join(__dirname, '.tmp-'));
   try {

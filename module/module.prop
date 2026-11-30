@@ -1,6 +1,6 @@
 id=hma_autoapply
 name=HMA 模板自动套用
-version=v1.2.4
-versionCode=10204
+version=v1.3.0
+versionCode=10300
 author=相安
-description=已装第三方应用全部套用 Hide My Applist 模板，root / LSPosed 类应用自动写入黑名单，卸载后自动回收条目并保留快照。WebUI 保存后从模块读回确认。默认全量模式。
+description=已装第三方应用全部套用 Hide My Applist 模板，支持 HMA-OSS 模块模式与旧版 HMA（LSPosed），root / LSPosed 类应用自动写入黑名单，卸载后自动回收条目并保留快照。WebUI 保存后从模块读回确认。默认全量模式。

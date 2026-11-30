@@ -89,7 +89,7 @@
     <h1>HMA 模板自动套用</h1>
     <p class="sub">新装自动写入 · 卸载自动回收 · 8 秒内生效</p>
   </div>
-  <span class="badge" id="ver">v1.2.4</span>
+  <span class="badge" id="ver">v1.3.0</span>
 </div>
 
 <section class="status">
@@ -174,6 +174,7 @@
       <button class="btn" id="full" type="button">全量一次</button>
       <button class="btn ghost" id="baseline" type="button">重建基线</button>
     </div>
+    <button class="btn" id="rescan" type="button" style="width:100%;margin-top:9px">一键重建（清空模板重扫全部应用）</button>
     <button class="btn ghost" id="diagBtn" type="button" style="width:100%;margin-top:9px">接口自检</button>
     <p class="hint">重建基线会把当前已装应用都当作老应用，之后只处理新装；全量一次会扫描全部已装应用，耗时更长。</p>
   </section>
@@ -417,7 +418,7 @@ async function runButton(button, args, timeout) {
   loadStatus();
 }
 
-var actions = {sync:['once'], full:['once', '--full'], start:['start'], stop:['stop'], restart:['restart'], baseline:['baseline', 'reset']};
+var actions = {sync:['once'], full:['once', '--full'], start:['start'], stop:['stop'], restart:['restart'], baseline:['baseline', 'reset'], rescan:['rescan']};
 Object.keys(actions).forEach(function (id) {
   $(id).onclick = function () { runButton($(id), actions[id], 120000); };
 });
