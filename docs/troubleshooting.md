@@ -216,6 +216,24 @@ su -c "grep prune: /data/adb/hma_autoapply/log.txt | tail -5"
 
 没有 `prune:` 行时，先确认 `get shield_prune` 为 1 且守护在运行。
 
+### 黑名单整批变 0 条
+
+**现象**：HMA 里模板黑名单显示 0 条，作用域条数同时大幅减少；日志出现一次删掉全部条目的 `prune: 模板 -25 作用域 -283`。
+
+**原因**：回收只认 `pm list packages` 的输出。开机早期、系统服务重启或 `pm` 超时会让它返回空列表，此时全部条目都被判为「已卸载」。`1.2.3` 及更早版本没有门槛，一轮就能把名单洗空。
+
+**处理**：
+
+```sh
+su -c "hma-autoapply shield restore"     # 从 $DATA/tpl-backup.txt 恢复
+su -c "hma-autoapply shield restore com.example.mod com.other.app"  # 快照不可用时按包名恢复
+su -c "hma-autoapply status --json"      # 核对 applist / scoped
+```
+
+`1.2.4` 起快照在 `sync_once` 名单可信时、`tpl_add_apps` 与 `tpl_del_apps` 成功后写入，只在 `appList` 非空时覆盖，空名单不会成为新快照。手动执行 `shield prune` 遇到坏名单会打印 `安装列表异常（当前可用包数不足），已跳过清理` 并以退出码 4 结束，日志同时留一行 `prune: 安装列表异常（N/K），跳过本轮`。守护侧 `sync_once` 会先核对条数，异常时整轮跳过，连 `known.txt` 都不覆盖。
+
+`1.2.4` 之前没有快照与门槛，只能手工修：从 `/data/local/tmp/hma-config-*.json` 之类的备份里取 `appList`，合并回现有配置（保留 `scope`），`publish` 后重启守护。
+
 ## 13. 识别漏掉或误加 root/LSP 应用
 
 **现象**：新装的 root 管理器或 LSPosed 模块没有进黑名单，或普通应用被加入。

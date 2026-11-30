@@ -79,7 +79,7 @@ Hook 配置: /data/misc/systemkeys/hide_my_applist_ttshkbtbntinpbqf/config.json�
 示例：
 
 ```json
-{"version":"1.2.3","running":true,"pid":3501,"enable":1,"mode":"full","template":"yh黑名单","interval":8,"notify":0,"shield":1,"shield_deep":0,"shield_prune":1,"managed":0,"skip":"","installed":650,"scoped":282,"applist":25,"baseline":650,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
+{"version":"1.2.4","running":true,"pid":3501,"enable":1,"mode":"full","template":"yh黑名单","interval":8,"notify":0,"shield":1,"shield_deep":0,"shield_prune":1,"managed":0,"skip":"","installed":634,"scoped":283,"applist":25,"baseline":634,"protect":"com.miui.home ...","templates":["yh黑名单","工作资料"]}
 ```
 
 字段值直接拼接自 Shell 变量，模板名或跳过名单中含 `"` 会破坏 JSON 合法性；模板名建议不含双引号与反斜杠。
@@ -212,6 +212,8 @@ su -c "hma-autoapply shield scan"            # 只读扫描已装应用
 su -c "hma-autoapply shield scan --deep"     # 加查 APK 的 Xposed 声明与授权权限
 su -c "hma-autoapply shield apply --deep"    # 扫描并写入当前模板 appList
 su -c "hma-autoapply shield prune"           # 回收不在安装列表中的条目
+su -c "hma-autoapply shield restore"         # 从快照恢复模板黑名单
+su -c "hma-autoapply shield restore com.example.mod"  # 指定包名恢复
 ```
 
 判定分三层：
@@ -225,6 +227,13 @@ su -c "hma-autoapply shield prune"           # 回收不在安装列表中的条
 `--weak` 额外把仅引用 `XposedBridge` 的 dex 判为 `lsp?`，默认只展示不写入。写入只追加到当前模板的 `appList`，不修改 `scope`，也不改变保护名单。
 
 回收方向与写入相反：`tpl_add_apps` / `add_entry` 在成功落盘后把包名记入 `managed.txt` / `managed.scope.txt`，供审计与手工回退。`SHIELD_PRUNE=1` 时，`shield apply` 与守护每轮同步都会调用回收流程，判据只有一条：包名不在 `pm list packages` 输出中即为失效，模板与作用域都删，预置但从未安装的条目同样处理。`seen.txt` 仍记录安装历史，供排查使用，不参与判定。守护执行回收时写日志 `prune: 模板 -N 作用域 -M`。
+
+回收有两道保护，避免一次坏读数把名单整批洗掉：
+
+- `sync_once` 先统计 `pm list packages` 条数，少于 30 条视为开机早期未就绪，写日志 `sync: 安装列表异常（N 条），跳过本轮` 后直接返回，不写 `known.txt`、不跑回收。
+- `prune_pkgs` 在回收前再核一次：安装列表少于 30 条，或低于 `known.txt` 记录的一半，写日志 `prune: 安装列表异常（N/K），跳过本轮`，返回码 4，`shield_prune` 输出 `安装列表异常（当前可用包数不足），已跳过清理`。
+
+名单快照落在 `$DATA/tpl-backup.txt`：`sync_once` 在名单可信时、`tpl_add_apps` 与 `tpl_del_apps` 成功后各写一次，只在 `appList` 非空时覆盖。`shield restore` 无参数读该快照，有参数直接用给定包名；安装列表正常时只恢复仍在安装的包并报告跳过条数，安装列表本身异常时按快照全量写回。
 
 成功输出示例：
 
@@ -297,6 +306,7 @@ PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 | 识别并加入黑名单 | `shield apply`（保存的深度开关为 1 时追加 `--deep`） |
 | 扫描 | `shield scan` 或 `shield scan --deep` |
 | 立即清理失效条目 | `shield prune` |
+| 从快照恢复黑名单 | `shield restore`（可追加包名） |
 | 保存跳过名单 | `set skip "<包名...>"` |
 | 立即同步 | `once` |
 | 全量同步 | `once --full` |
@@ -317,6 +327,7 @@ PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 | 守护进程未运行 | `status` 显示 `已停止`；`start` 重新拉起 |
 | 模板名不存在 | 写入仍会执行，但 HMA 侧无对应模板可用；用 `templates` 核对名称 |
 | 回收时条目未减少 | 日志 `shield: 模板删除后条目未减少`，配置保持删除前内容 |
+| 安装列表异常 | 日志 `prune: 安装列表异常（N/K），跳过本轮`，`shield prune` 输出提示并以退出码 4 结束，条目保持原样 |
 | 配置非单行 JSON | `shield` 写入与删除都跳过，日志 `配置不是单行 JSON` |
 
 脚本不使用 `set -e`，单条 `sed`/`chown` 失败不会中断整轮同步。
@@ -337,5 +348,6 @@ PROTECT_PKGS="com.miui.home ... me.topjohnwu.magisk"
 | `/data/adb/hma_autoapply/managed.txt` | `root:root` | 默认 | 托管清单：本模块写入模板 `appList` 的包名，便于审计 |
 | `/data/adb/hma_autoapply/managed.scope.txt` | `root:root` | 默认 | 托管清单：本模块写入 `scope` 的包名 |
 | `/data/adb/hma_autoapply/seen.txt` | `root:root` | 默认 | 曾出现过的包名历史，供排查用，不参与回收判定 |
+| `/data/adb/hma_autoapply/tpl-backup.txt` | `root:root` | 默认 | 当前模板黑名单的最近一次非空快照，供 `shield restore` 恢复 |
 | `/data/adb/hma_autoapply/log.txt` | `root:root` | 默认 | 运行日志 |
 | `/data/adb/modules/hma_autoapply/webroot/status.js` | `root:root` | `0644` | 状态快照，WebView 可读 |

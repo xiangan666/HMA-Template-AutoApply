@@ -21,12 +21,12 @@
 #   hma-autoapply once [--full]
 #   hma-autoapply templates [--json]
 #   hma-autoapply set <template|interval|enable|notify|shield|shield_deep|shield_prune|skip|mode> <value>
-#   hma-autoapply shield [list|scan|apply|prune] [--deep|--weak]
+#   hma-autoapply shield [list|scan|apply|prune|restore] [--deep|--weak] [包名...]
 #   hma-autoapply apply <pkg...> | unapply <pkg...>
 #   hma-autoapply use-template <名> | baseline [reset] | protect [list|add|del]
 #   hma-autoapply log [n] | version
 # ============================================================
-VERSION="1.2.3"
+VERSION="1.2.4"
 # ------------------------------------------------------------
 # root / LSPosed 识别：命中项写入当前模板的 appList（黑名单），
 # 不写入 scope，也不对它们套用模板。
@@ -333,6 +333,14 @@ tpl_applist_raw() {
     sed "s/.*\"$TEMPLATE\":{//" "$CFG" 2>/dev/null | sed 's/}.*//' | sed 's/.*"appList":\[//; s/\].*//'
 }
 
+# 模板快照：保留最近一次非空黑名单，供 shield restore 恢复。
+tpl_snapshot() {
+    tp_list=$(tpl_applist_raw | tr ',' '\n' | sed 's/^"//; s/"$//' | grep -v '^$')
+    [ -n "$tp_list" ] || return 0
+    printf '%s\n' "$tp_list" > "$DATA/tpl-backup.txt" 2>/dev/null
+    return 0
+}
+
 tpl_applist_has() {
     tpl_applist_raw | tr ',' '\n' | grep -qxF "\"$1\""
 }
@@ -380,6 +388,7 @@ tpl_add_apps() {
     fi
     publish_sys
     for ta_pkg in $ta_added; do list_add "$DATA/managed.txt" "$ta_pkg"; done
+    tpl_snapshot
     return 0
 }
 
@@ -388,6 +397,8 @@ tpl_add_apps() {
 tpl_del_apps() {
     [ "$#" -gt 0 ] || return 0
     [ -f "$CFG" ] || return 1
+    # 删除前留一份当前名单：整批回收后仍可从快照恢复。
+    tpl_snapshot
     if [ "$(wc -l < "$CFG" 2>/dev/null)" -gt 2 ]; then
         log 'shield: 配置不是单行 JSON，跳过模板删除'
         return 1
@@ -449,6 +460,13 @@ prune_pkgs() {
         return 3
     fi
     installed_list > "$DATA/.prune.installed"
+    pp_n=$(line_count "$DATA/.prune.installed")
+    pp_k=$(line_count "$DATA/known.txt")
+    if [ "$pp_n" -lt 30 ] || { [ "$pp_k" -gt 0 ] && [ "$pp_n" -lt $((pp_k / 2)) ]; }; then
+        log "prune: 安装列表异常（$pp_n/$pp_k），跳过本轮"
+        rmdir "$pp_lock" 2>/dev/null
+        return 4
+    fi
     : > "$DATA/.prune.tpl"
     : > "$DATA/.prune.scope"
     # 一次性把名单读进 awk，避免对 200 多个候选逐个起 grep/sed
@@ -501,12 +519,76 @@ shield_prune() {
         echo "已有回收任务在执行，稍后再试"
         return 0
     fi
+    if [ "$sp_rc" = 4 ]; then
+        echo "安装列表异常（当前可用包数不足），已跳过清理；稍后重试或执行 shield restore"
+        return 4
+    fi
     if [ -n "$sp_out" ]; then
         echo "$sp_out"
     else
         echo "没有需要清理的条目（模板 $(applist_count "$CFG") 条 / 作用域 $(scope_keys "$CFG" | wc -l) 条）"
     fi
     return 0
+}
+
+# 从快照恢复模板黑名单：shield restore [包名...]
+#   无参数时读 $DATA/tpl-backup.txt（tpl_add_apps / tpl_del_apps 维护）。
+#   安装列表正常（>= 30 条）时只恢复仍在安装的包；安装列表本身异常时
+#   按快照全量写回，避免二次误删把名单清空。
+shield_restore() {
+    resolve_cfg
+    if [ ! -f "$CFG" ]; then
+        echo "HMA 配置尚未就绪: $CFG" >&2
+        return 1
+    fi
+    sr_src="$DATA/.restore.src"
+    if [ "$#" -gt 0 ]; then
+        printf '%s\n' "$@" > "$sr_src"
+    elif [ -s "$DATA/tpl-backup.txt" ]; then
+        cp "$DATA/tpl-backup.txt" "$sr_src"
+    else
+        echo "没有可用快照: $DATA/tpl-backup.txt" >&2
+        return 1
+    fi
+    tr -d ' \t' < "$sr_src" | awk 'NF && !seen[$0]++' > "$sr_src.u" 2>/dev/null || :
+    mv -f "$sr_src.u" "$sr_src" 2>/dev/null || :
+    sr_n=$(line_count "$sr_src")
+    if [ "$sr_n" -eq 0 ]; then
+        echo "恢复清单为空，未写入" >&2
+        return 1
+    fi
+    installed_list > "$DATA/.restore.installed"
+    sr_i=$(line_count "$DATA/.restore.installed")
+    sr_skip=0
+    if [ "$sr_i" -ge 30 ]; then
+        awk 'NR == FNR { inst[$0] = 1; next } ($0 in inst)' \
+            "$DATA/.restore.installed" "$sr_src" > "$sr_src.k" 2>/dev/null || :
+        mv -f "$sr_src.k" "$sr_src" 2>/dev/null || :
+        sr_new=$(line_count "$sr_src")
+        sr_skip=$((sr_n - sr_new))
+        sr_n=$sr_new
+    else
+        log "restore: 安装列表仅 $sr_i 条，按快照全量写回"
+    fi
+    if [ "$sr_n" -eq 0 ]; then
+        echo "快照中的包当前都不在安装列表（已装 $sr_i 条），未写入" >&2
+        return 1
+    fi
+    sr_before=$(applist_count "$CFG")
+    if tpl_add_apps $(tr '\n' ' ' < "$sr_src"); then
+        sr_add=$(( $(applist_count "$CFG") - sr_before ))
+        log "shield restore: +$sr_add skip=$sr_skip"
+        if [ "$sr_add" -gt 0 ]; then
+            echo "已从快照恢复 $sr_add 条到模板「$TEMPLATE」"
+        else
+            echo "模板「$TEMPLATE」已包含快照全部条目（$sr_before 条）"
+        fi
+        [ "$sr_skip" -gt 0 ] && echo "跳过 $sr_skip 条已不在安装列表的包"
+        echo "模板「$TEMPLATE」条目: $(applist_count "$CFG") 条"
+        return 0
+    fi
+    echo "恢复失败，原配置未被覆盖" >&2
+    return 1
 }
 
 # shield 子命令入口
@@ -529,6 +611,10 @@ do_shield() {
     fi
     if [ "$ds_sub" = "prune" ]; then
         shield_prune
+        return $?
+    fi
+    if [ "$ds_sub" = "restore" ]; then
+        shield_restore "$@"
         return $?
     fi
     if [ "$ds_sub" = "list" ]; then
@@ -619,12 +705,22 @@ sync_once() {
         return 1
     fi
     installed_list > "$DATA/installed.txt"
+    # 开机早期 pm 可能尚未就绪，返回很少或空名单；此时继续会把作用域与
+    # known.txt 一起洗掉，直接跳过本轮等下一次循环。
+    sy_n=$(line_count "$DATA/installed.txt")
+    if [ "$sy_n" -lt 30 ]; then
+        log "sync: 安装列表异常（$sy_n 条），跳过本轮"
+        echo "安装列表异常（$sy_n 条），已跳过本轮"
+        return 1
+    fi
+    # 名单可信时先留一份当前黑名单，后续回收出问题仍可 shield restore。
+    tpl_snapshot
     seen_merge "$DATA/installed.txt"
     system_list > "$DATA/system.txt"
     scope_keys "$CFG" | sort -u > "$DATA/in_scope.txt"
 
     if [ ! -s "$DATA/known.txt" ]; then
-        installed_list > "$DATA/known.txt"
+        cp "$DATA/installed.txt" "$DATA/known.txt" 2>/dev/null || :
         log "baseline init: $(wc -l < "$DATA/known.txt")"
     fi
 
@@ -699,7 +795,12 @@ sync_once() {
         fi
     fi
 
-    installed_list > "$DATA/known.txt"
+    # known.txt 只在名单可信时更新，避免一次坏读数把基线清空。
+    if [ "$(line_count "$DATA/installed.txt")" -ge 30 ]; then
+        cp "$DATA/installed.txt" "$DATA/known.txt" 2>/dev/null || :
+    else
+        log "sync: 安装列表异常，保留旧 known.txt"
+    fi
     total=$(wc -l < "$DATA/installed.txt" 2>/dev/null)
     if [ "$cnt" -gt 0 ]; then
         log "sync +$cnt template=$TEMPLATE mode=$MODE skip(sys=$skip_sys prot=$skip_prot usr=$skip_usr)"
@@ -944,17 +1045,18 @@ case "$1" in
         ;;
     use-template) do_use_template "$2" ;;
     publish | sync-hook) resolve_cfg; publish_sys; echo "应用配置已同步到 hook 配置" ;;
-    shield) shift; do_shield "$@" ;;
+    shield) shift; do_shield "$@"; exit $? ;;
     version) echo "$VERSION" ;;
     *)
         echo "hma-autoapply $VERSION"
         echo "status [--json] | start | stop | restart | once [--full]"
         echo "templates [--json] | baseline [reset] | protect [list|add|del]"
         echo "set <template|interval|enable|notify|shield|shield_deep|shield_prune|skip|mode> <v> | get <key> | config"
-        echo "shield [list|scan|apply|prune] [--deep|--weak]"
+        echo "shield [list|scan|apply|prune|restore] [--deep|--weak] [包名...]"
         echo "  scan   只读识别 root/LSP 应用"
         echo "  apply  识别并写入当前模板黑名单"
         echo "  prune  清理不在安装列表中的条目"
+        echo "  restore 从快照恢复黑名单，可指定包名"
         echo "apply <pkg...> | unapply <pkg...> | use-template <名> | log [n]"
         ;;
 esac

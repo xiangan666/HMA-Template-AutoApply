@@ -71,8 +71,8 @@ function withConfig(json, callback) {
     const script = [
       'DATA="$1"', 'CFG="$2"', 'TEMPLATE="$3"',
       'log() { :; }', 'publish_sys() { :; }',
-      block('applist_count'), block('tpl_applist_raw'),
-      block('tpl_applist_has'), block('tpl_add_apps'),
+      block('line_count'), block('applist_count'), block('tpl_applist_raw'),
+      block('tpl_applist_has'), block('tpl_snapshot'), block('tpl_add_apps'),
       'shift 3', 'tpl_add_apps "$@"', 'cat "$CFG"',
     ].join('\n') + '\n';
     const out = execFileSync('sh', ['-c', script, 'sh', dir, cfg, '示例', ...callback.args], { encoding: 'utf8' });
@@ -118,8 +118,8 @@ function withRemove(json, args) {
     const script = [
       'DATA="$1"', 'CFG="$2"', 'TEMPLATE="$3"',
       'log() { :; }', 'publish_sys() { :; }',
-      block('applist_count'), block('tpl_applist_raw'),
-      block('tpl_applist_has'), block('tpl_del_apps'),
+      block('line_count'), block('applist_count'), block('tpl_applist_raw'),
+      block('tpl_applist_has'), block('tpl_snapshot'), block('tpl_del_apps'),
       'shift 3', 'tpl_del_apps "$@"', 'cat "$CFG"',
     ].join('\n') + '\n';
     const out = execFileSync('sh', ['-c', script, 'sh', dir, cfg, '示例', ...args], { encoding: 'utf8' });
@@ -155,31 +155,51 @@ test('删除全部条目得到空数组；不存在的包不改写文件', () =>
   assert.equal(JSON.stringify(same), text);
 });
 
-function withPrune(json, { installed }) {
+// 构造 prune 运行环境：healthy 时把安装列表补到 40 条，模拟正常设备；
+// 否则按传入名单原样返回，用于覆盖「安装列表异常」保护。
+function pruneRun(json, { installed, healthy = true, backup = null }) {
+  const pkgs = installed.slice();
+  if (healthy) {
+    for (let i = 0; pkgs.length < 40; i += 1) pkgs.push('com.fill.' + String(i).padStart(3, '0'));
+  }
   const dir = mkdtempSync(join(__dirname, '.tmp-'));
   try {
     const cfg = join(dir, 'config.json');
     require('node:fs').writeFileSync(cfg, json, 'utf8');
+    if (backup) require('node:fs').writeFileSync(join(dir, 'tpl-backup.txt'), backup.join('\n') + '\n', 'utf8');
     const script = [
       'DATA="$1"', 'CFG="$2"', 'TEMPLATE="示例"',
       'SHIELD_ROOT="com.topjohnwu.magisk"', 'SHIELD_LSP=""', 'SHIELD_VIRT=""', 'SHIELD_TOOL=""',
-      'log() { :; }', 'publish_sys() { :; }',
-      'installed_list() { printf "%s\\n" ' + installed.join(' ') + '; }',
-      block('scope_keys'), block('applist_count'), block('tpl_applist_raw'), block('tpl_applist_has'),
-      block('tpl_del_apps'), block('pkg_scoped'), block('del_entries'), block('del_entry'),
+      'log() { printf "%s\\n" "$*" >> "$DATA/log.txt"; }', 'publish_sys() { :; }',
+      'installed_list() { printf "%s\\n" ' + pkgs.map((p) => "'" + p + "'").join(' ') + '; }',
+      block('line_count'), block('scope_keys'), block('applist_count'), block('tpl_applist_raw'),
+      block('tpl_applist_has'), block('tpl_snapshot'), block('tpl_add_apps'), block('tpl_del_apps'),
+      block('pkg_scoped'), block('del_entries'), block('del_entry'),
       block('list_add'), block('list_del'), block('list_has'),
       block('prune_pkgs'),
       "tpl_applist_raw | tr ',' '\\n' | sed 's/^\"//; s/\"$//' | grep -v '^$' > \"$1/cand.tpl\"",
       'scope_keys "$CFG" >> "$1/cand.tpl"',
       'sort -u "$1/cand.tpl" > "$1/cand"',
+      'tpl_snapshot',
       'prune_pkgs "$1/cand"',
+      'printf "rc=%s\\n" "$?"',
       'cat "$CFG"',
     ].join('\n') + '\n';
     const out = execFileSync('sh', ['-c', script, 'sh', dir, cfg], { encoding: 'utf8' });
-    return JSON.parse(out.slice(out.indexOf('{')));
+    const rc = Number((out.match(/^rc=(\d+)$/m) || [])[1]);
+    const log = require('node:fs').existsSync(join(dir, 'log.txt'))
+      ? require('node:fs').readFileSync(join(dir, 'log.txt'), 'utf8') : '';
+    const snapPath = join(dir, 'tpl-backup.txt');
+    const snap = require('node:fs').existsSync(snapPath)
+      ? require('node:fs').readFileSync(snapPath, 'utf8').trim().split('\n').filter(Boolean) : null;
+    return { json: JSON.parse(out.slice(out.indexOf('{'))), rc, log, snap };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function withPrune(json, opts) {
+  return pruneRun(json, opts).json;
 }
 
 test('不在安装列表的条目全部回收，包括从未安装的预置项', () => {
@@ -203,6 +223,107 @@ test('作用域回收未安装条目，保留仍安装的', () => {
   };
   const after = withPrune(JSON.stringify(before), { installed: ['com.tencent.mm'] });
   assert.deepEqual(Object.keys(after.scope), ['com.tencent.mm']);
+});
+
+test('安装列表异常时跳过回收，配置与名单保持原样', () => {
+  const before = {
+    templates: { '示例': { isWhitelist: false, appList: ['com.tencent.mm', 'com.example.used'] } },
+    scope: { 'com.tencent.mm': { isWhitelist: false }, 'com.example.gone': { isWhitelist: false } },
+  };
+  const text = JSON.stringify(before);
+  const run = pruneRun(text, { installed: [], healthy: false });
+  assert.equal(run.rc, 4, '异常名单应返回 4');
+  assert.match(run.log, /安装列表异常（1\/0），跳过本轮/);
+  assert.equal(JSON.stringify(run.json), text);
+  assert.deepEqual(run.snap, ['com.tencent.mm', 'com.example.used'], '回收前应先写快照');
+});
+
+test('回收写快照，整批删除后快照仍是删除前的名单', () => {
+  const before = {
+    templates: { '示例': { isWhitelist: false, appList: ['com.example.a', 'com.example.b'] } },
+    scope: {},
+  };
+  const run = pruneRun(JSON.stringify(before), { installed: [] });
+  assert.equal(run.rc, 0);
+  assert.deepEqual(run.json.templates['示例'].appList, []);
+  assert.deepEqual(run.snap, ['com.example.a', 'com.example.b']);
+});
+
+// 在临时目录运行 shield_restore：快照来自 $DATA/tpl-backup.txt
+function restoreRun(json, { installed, backup = null, args = [], healthy = true }) {
+  const pkgs = installed.slice();
+  if (healthy) {
+    for (let i = 0; pkgs.length < 40; i += 1) pkgs.push('com.fill.' + String(i).padStart(3, '0'));
+  }
+  const dir = mkdtempSync(join(__dirname, '.tmp-'));
+  try {
+    const cfg = join(dir, 'config.json');
+    require('node:fs').writeFileSync(cfg, json, 'utf8');
+    if (backup) require('node:fs').writeFileSync(join(dir, 'tpl-backup.txt'), backup.join('\n') + '\n', 'utf8');
+    const script = [
+      'DATA="$1"', 'CFG="$2"', 'TEMPLATE="示例"',
+      'resolve_cfg() { :; }', 'publish_sys() { :; }',
+      'log() { printf "%s\\n" "$*" >> "$DATA/log.txt"; }',
+      'installed_list() { printf "%s\\n" ' + pkgs.map((p) => "'" + p + "'").join(' ') + '; }',
+      block('line_count'), block('applist_count'), block('tpl_applist_raw'),
+      block('tpl_applist_has'), block('tpl_snapshot'), block('tpl_add_apps'), block('list_add'),
+      block('shield_restore'),
+      'shift 2', 'shield_restore "$@"', 'printf "rc=%s\\n" "$?"',
+      'cat "$CFG"',
+    ].join('\n') + '\n';
+    const out = execFileSync('sh', ['-c', script, 'sh', dir, cfg, ...args], { encoding: 'utf8' });
+    const rc = Number((out.match(/^rc=(\d+)$/m) || [])[1]);
+    return { json: JSON.parse(out.slice(out.indexOf('{'))), rc };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('shield restore 从快照恢复黑名单', () => {
+  const before = { templates: { '示例': { isWhitelist: false, appList: [] } }, scope: {} };
+  const run = restoreRun(JSON.stringify(before), {
+    installed: ['com.tencent.mm', 'com.example.used'],
+    backup: ['com.tencent.mm', 'com.example.used'],
+  });
+  assert.equal(run.rc, 0);
+  assert.deepEqual(run.json.templates['示例'].appList, ['com.tencent.mm', 'com.example.used']);
+});
+
+test('shield restore 跳过已不在安装列表的包', () => {
+  const before = { templates: { '示例': { isWhitelist: false, appList: [] } }, scope: {} };
+  const run = restoreRun(JSON.stringify(before), {
+    installed: ['com.tencent.mm'],
+    backup: ['com.tencent.mm', 'com.example.gone'],
+  });
+  assert.equal(run.rc, 0);
+  assert.deepEqual(run.json.templates['示例'].appList, ['com.tencent.mm']);
+});
+
+test('shield restore 在安装列表异常时按快照全量写回', () => {
+  const before = { templates: { '示例': { isWhitelist: false, appList: [] } }, scope: {} };
+  const run = restoreRun(JSON.stringify(before), {
+    installed: [],
+    healthy: false,
+    backup: ['com.tencent.mm', 'com.example.gone'],
+  });
+  assert.equal(run.rc, 0);
+  assert.deepEqual(run.json.templates['示例'].appList, ['com.tencent.mm', 'com.example.gone']);
+});
+
+test('shield restore 支持显式包名，快照缺失时按参数恢复', () => {
+  const before = { templates: { '示例': { isWhitelist: false, appList: [] } }, scope: {} };
+  const run = restoreRun(JSON.stringify(before), {
+    installed: ['com.tencent.mm'],
+    args: ['com.tencent.mm', 'com.other.app'],
+  });
+  assert.equal(run.rc, 0);
+  assert.deepEqual(run.json.templates['示例'].appList, ['com.tencent.mm']);
+});
+
+test('sync 在安装列表过少时跳过本轮，不清空基线', () => {
+  assert.match(src, /sy_n=\$\(line_count "\$DATA\/installed\.txt"\)/, 'sync 应统计安装列表条数');
+  assert.match(src, /安装列表异常（\$sy_n 条），跳过本轮/, 'sync 应有跳过日志');
+  assert.match(src, /保留旧 known\.txt/, 'known.txt 只在名单可信时覆盖');
 });
 test('批量删除作用域只同步一次 hook 配置', () => {
   const dir = mkdtempSync(join(__dirname, '.tmp-'));
